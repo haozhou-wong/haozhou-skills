@@ -86,10 +86,10 @@ class LiveTest(unittest.TestCase):
         self.assertIn("conf/nips/VaswaniSPUJGKP17", [r.get("dblp_key") for r in self.search("dblp")])
 
     def test_arxiv_search(self):
-        # arXiv 对原始检索词按词取“或”，排名靠前的不一定是这篇论文，只检查记录完整
-        for record in self.search("arxiv"):
-            self.assertIn("arxiv_id", record)
-            self.assertIn("abstract", record)
+        records = self.search("arxiv")
+
+        self.assertIn("1706.03762", [r.get("arxiv_id") for r in records])
+        self.assertTrue(all("abstract" in r for r in records))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import unittest
 from harness import ARXIV, DBLP, OPENALEX, S2, CliTestCase, Reply, fixture
 
 QUERY = "attention is all you need"
+ARXIV_QUERY = 'all:"attention" AND all:"all" AND all:"you" AND all:"need"'
 ATTENTION_ABSTRACT_START = "The dominant sequence transduction models are based on complex recurrent"
 ATTENTION_ABSTRACT_END = "English constituency parsing both with large and limited training data."
 
@@ -219,7 +220,24 @@ class SearchArxivTest(CliTestCase):
         self.assertEqual(result["results"][2]["doi"], "10.1103/physreva.96.052118")
         (req,) = self.net.requests
         self.assertEqual(req.path, "/api/query")
-        self.assertEqual(req.query, {"search_query": QUERY, "start": "0", "max_results": "20"})
+        self.assertEqual(req.query, {"search_query": ARXIV_QUERY, "start": "0", "max_results": "20"})
+
+    def test_terms_are_quoted_and_joined_with_and_without_stopwords(self):
+        # 原样传入时 arXiv 逐词取“或”，排在前面的结果常与检索词无关。停用词不建索引，参与 AND 会让结果几乎为零
+        cases = [
+            ("speculative decoding for large language models", 'all:"speculative" AND all:"decoding" AND all:"large" AND all:"language" AND all:"models"'),
+            ('BERT: "pre-training" OR fine-tuning', 'all:"BERT:" AND all:"pre-training" AND all:"fine-tuning"'),
+            ("Don't stop pretraining - ti:x", 'all:"Don\'t" AND all:"stop" AND all:"pretraining" AND all:"ti:x"'),
+            ("to be or not to be", "to be or not to be"),
+        ]
+        for query, expected in cases:
+            with self.subTest(query):
+                self.net.add(ARXIV, fixture("arxiv_search_empty.xml"))
+
+                code, out, err = self.cli("search", query, "--source", "arxiv")
+
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.net.requests[-1].query["search_query"], expected)
 
     def test_year_wraps_the_query_in_parentheses_and_ands_a_date_range(self):
         cases = [("2017", "201701010000 TO 201712312359"), ("2016-2018", "201601010000 TO 201812312359")]
@@ -231,7 +249,7 @@ class SearchArxivTest(CliTestCase):
 
                 self.assertEqual(code, 0, err)
                 req = self.net.requests[-1]
-                self.assertEqual(req.query["search_query"], f"({QUERY}) AND submittedDate:[{dates}]")
+                self.assertEqual(req.query["search_query"], f"({ARXIV_QUERY}) AND submittedDate:[{dates}]")
                 self.assertIn("%5B", req.url)
                 self.assertIn("%5D", req.url)
 

@@ -37,6 +37,10 @@ DBLP_API = "https://dblp.org/search/publ/api"
 ARXIV_API = "https://export.arxiv.org/api/query"
 ATOM = "{http://www.w3.org/2005/Atom}"
 ARXIV_NS = "{http://arxiv.org/schemas/atom}"
+# Lucene 默认英文停用词。arXiv 不为它们建索引，用 AND 连接时结果几乎为零
+ARXIV_STOPWORDS = frozenset(
+    "a an and are as at be but by for if in into is it no not of on or such that the their then there these they this to was will with".split()
+)
 
 INTERVALS = {"arxiv": 3.0, "s2": 1.0, "dblp": 1.0, "openalex": 0.1}  # 最小请求间隔，秒
 MAX_WAIT = 30.0  # 一次调用的总等待上限，秒。search 并发查询，每个数据源各自计算
@@ -393,7 +397,15 @@ def arxiv_record(entry) -> dict:
     )
 
 
+def arxiv_query(query: str) -> str:
+    """去掉停用词，逐词加引号后用 AND 连接。原样传入时 arXiv 逐词取“或”，排在前面的结果常与检索词无关。"""
+    words = [w.replace('"', "") for w in query.split()]
+    words = [w for w in words if w.lower() not in ARXIV_STOPWORDS and any(c.isalnum() for c in w)]
+    return " AND ".join(f'all:"{w}"' for w in words) or query
+
+
 def arxiv_search(query: str, year: str | None, limit: int) -> list:
+    query = arxiv_query(query)
     if year:  # 不加括号时结果数会变
         start, end = year_bounds(year)
         query = f"({query}) AND submittedDate:[{start}01010000 TO {end}12312359]"
@@ -563,7 +575,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_command = commands.add_parser(
         "search", help="在多个数据源检索论文，合并去重", description="同时检索多个数据源，合并去重，记录带完整摘要。"
     )
-    search_command.add_argument("query", help="检索词，原样传给各数据源")
+    search_command.add_argument("query", help="检索词。arXiv 去掉停用词后逐词用 AND 连接，其他数据源原样使用")
     search_command.add_argument(
         "--source", type=source_list, default=list(SEARCHES), help=f"逗号分隔的数据源，默认全部：{','.join(SEARCHES)}"
     )
