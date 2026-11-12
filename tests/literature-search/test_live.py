@@ -91,6 +91,19 @@ class LiveTest(unittest.TestCase):
         self.assertIn("1706.03762", [r.get("arxiv_id") for r in records])
         self.assertTrue(all("abstract" in r for r in records))
 
+    def test_s2_snippets(self):
+        code, out, err = run_cli("snippets", "transformers struggle with length generalization", "--year", "2024", "--limit", "3")
+
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual((result["source"], result["count"], len(result["results"])), ("s2", 3, 3))
+        for record in result["results"]:
+            self.assertRegex(record["s2_id"], r"\A[0-9a-f]{40}\Z")  # 补齐后为 40 位 paperId
+            self.assertEqual(record["year"], 2024)
+            self.assertIn(record["kind"], ("title", "abstract", "body"))
+            self.assertTrue(record["text"])
+            self.assertIn("s2", record["citation_counts"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,7 @@ python3 scripts/literature_search.py <子命令> [参数]
 | `paper <ID>` | 查一篇论文的详情，ID 可以是 DOI、arXiv ID、S2 ID 或 OpenAlex ID | 默认 S2，可用 `--source openalex` |
 | `citations <ID>` | 查种子论文的施引文献，默认 50 条且不带摘要，可按年份过滤，按被引次数或日期排序 | 默认 OpenAlex，可用 `--source s2` |
 | `references <ID>` | 查种子论文的参考文献，默认 50 条且不带摘要 | 默认 S2，可用 `--source openalex` |
+| `snippets <检索词>` | 跨文献检索正文片段，默认 20 条，可按年份过滤。每条带片段文字 `text`、章节 `section`、类型 `kind`（`title`、`abstract` 或 `body`）、相关度 `score` 和所属论文的元数据。补齐元数据失败时片段照常返回，失败信息在 `errors` 里 | 只有 S2 |
 | `config` | 报告两个 key 的环境变量是否已设置，不输出 key 的值 | 无 |
 
 ## 环境变量

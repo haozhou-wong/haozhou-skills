@@ -26,6 +26,8 @@ S2_API = "https://api.semanticscholar.org/graph/v1"
 S2_FIELDS = "paperId,corpusId,externalIds,title,authors,year,venue,citationCount"
 S2_CITATIONS_CAP = 10000  # 施引文献接口的硬限制：offset 加 limit 必须小于它
 S2_SEARCH_CAP = 1000  # 检索接口的硬限制，同上
+S2_SNIPPETS_CAP = 1000  # 正文片段接口每次最多返回的条数，不支持翻页
+S2_BATCH_SIZE = 500  # 批量查询每次最多的 ID 数
 
 OPENALEX_API = "https://api.openalex.org"
 OPENALEX_ARXIV_SOURCE = "https://openalex.org/S4306400194"
@@ -150,15 +152,18 @@ def throttle(source: str) -> None:
     wait(delay)
 
 
-def request(source: str, url: str) -> bytes:
-    """发出请求并返回响应体。限速，429、5xx 和网络超时时重试。"""
+def request(source: str, url: str, body: dict | None = None) -> bytes:
+    """发出请求并返回响应体。带 body 时以 JSON 请求体 POST。限速，429、5xx 和网络超时时重试。"""
     headers = {"User-Agent": f"literature-search/{__version__}"}
     key = api_key(source)
     if key and source == "s2":
         headers["x-api-key"] = key
     if key and source == "openalex":
         headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(url, headers=headers)
+    data = None if body is None else json.dumps(body).encode()
+    if data:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers)
     for backoff in (*BACKOFF, None):
         throttle(source)
         retry_after, hint = None, ""
@@ -189,9 +194,9 @@ def request(source: str, url: str) -> bytes:
     raise SourceError(source, f"{problem}，重试 {len(BACKOFF)} 次后仍失败{hint}")
 
 
-def request_json(source: str, url: str):
+def request_json(source: str, url: str, body: dict | None = None):
     try:
-        return json.loads(request(source, url))
+        return json.loads(request(source, url, body))
     except ValueError:
         raise SourceError(source, "返回内容不是 JSON") from None
 
@@ -279,6 +284,41 @@ def s2_search(query: str, year: str | None, limit: int) -> list:
         results += [parse_record("s2", s2_record, p) for p in data]
         if page.get("next") is None or not data or len(results) >= limit:
             return results
+
+
+def split_snippet(item: dict) -> tuple[dict, dict]:
+    """返回片段自带的论文字段和片段字段。"""
+    paper, snippet = item["paper"], item["snippet"]
+    # corpusId 是数字字符串，转成整数，不是数字时按失败处理
+    paper_fields = record(title=paper.get("title"), authors=paper.get("authors"), s2_id=f"CorpusId:{int(paper['corpusId'])}")
+    snippet_fields = record(text=snippet["text"], section=snippet.get("section"), kind=snippet.get("snippetKind"), score=item.get("score"))
+    return paper_fields, snippet_fields
+
+
+def s2_snippets(args) -> dict:
+    """检索正文片段，再用批量查询补齐所属论文的元数据。补齐失败时片段照常返回，按部分失败处理。"""
+    params = {"query": args.query, "fields": "snippet.text,snippet.section,snippet.snippetKind", "limit": args.limit}
+    if args.year:
+        params["year"] = args.year
+    page = request_json("s2", f"{S2_API}/snippet/search?{urllib.parse.urlencode(params)}")
+    if not (isinstance(page, dict) and isinstance(page.get("data"), list)):
+        raise SourceError("s2", "返回内容不是正文片段列表")
+    hits = [parse_record("s2", split_snippet, item) for item in page["data"]]
+    ids = list(dict.fromkeys(paper["s2_id"] for paper, _ in hits))  # CorpusId:<数字>
+    url = f"{S2_API}/paper/batch?{urllib.parse.urlencode({'fields': S2_FIELDS})}"
+    enriched, errors = {}, {}
+    try:
+        for start in range(0, len(ids), S2_BATCH_SIZE):
+            batch = ids[start : start + S2_BATCH_SIZE]
+            data = request_json("s2", url, {"ids": batch})
+            if not (isinstance(data, list) and len(data) == len(batch)):
+                raise SourceError("s2", "返回内容不是论文列表")
+            # 查不到的论文为 null，保留片段自带的字段
+            enriched.update((i, parse_record("s2", s2_record, p)) for i, p in zip(batch, data) if p is not None)
+    except SourceError as e:
+        errors["s2"] = "补齐论文元数据失败：" + " ".join(str(e).split())
+    results = [{**paper, **enriched.get(paper["s2_id"], {}), **snippet} for paper, snippet in hits]
+    return {"source": "s2", "count": len(results), "results": results, **({"errors": errors} if errors else {})}
 
 
 def openalex_abstract(index: dict | None) -> str | None:
@@ -606,6 +646,16 @@ def build_parser() -> argparse.ArgumentParser:
     citations.add_argument(
         "--sort", choices=list(OPENALEX_SORTS), help="citations 按被引次数从高到低（默认），date 按发表日期从新到旧。只对 openalex 有效"
     )
+
+    snippets = commands.add_parser(
+        "snippets",
+        help="跨文献检索正文片段",
+        description="在 S2 有全文的论文里检索正文片段（来自标题、摘要或正文），并补齐所属论文的元数据。",
+    )
+    snippets.add_argument("query", help="检索词，原样传给 S2")
+    snippets.add_argument("--limit", type=positive_int, default=20, help=f"返回条数，默认 20，最多 {S2_SNIPPETS_CAP}")
+    snippets.add_argument("--year", type=year_range, help="单个年份或闭区间，如 2023 或 2023-2025")
+    snippets.add_argument("--output", metavar="FILE", help="把完整 JSON 写入文件，stdout 只输出摘要")
     commands.add_parser("config", help="报告 key 的环境变量是否已设置，不输出 key 的值")
     return parser
 
@@ -629,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "config":
         emit({var: bool(api_key(source)) for source, var in KEY_VARS.items()})
         return 0
-    if args.command != "search":
+    if args.command not in ("search", "snippets"):
         try:
             paper_id, implied = resolve_id(args.id)
         except ValueError as e:
@@ -639,9 +689,13 @@ def main(argv: list[str] | None = None) -> int:
         source = implied or args.source or DEFAULT_SOURCES[args.command]
         if source == "s2" and getattr(args, "sort", None):
             parser.error("--sort 只对 openalex 有效，S2 的施引文献不支持排序")
+    if args.command == "snippets" and args.limit > S2_SNIPPETS_CAP:
+        parser.error(f"--limit 最多 {S2_SNIPPETS_CAP}，S2 的正文片段接口不支持翻页")
     try:
         if args.command == "search":
             result = search(args)
+        elif args.command == "snippets":
+            result = s2_snippets(args)
         elif args.command == "paper":
             result = {"source": source, "count": 1, "results": [PAPER_LOOKUPS[source](paper_id)]}
         elif source == "s2":
@@ -653,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(result, args.output)
         if result.get("errors"):
             failures = "; ".join(f"{source}: {message}" for source, message in result["errors"].items())
-            print(f"warning: 部分数据源失败，结果不完整：{failures}", file=sys.stderr)
+            print(f"warning: 部分请求失败，结果不完整：{failures}", file=sys.stderr)
     except SourceError as e:
         print(f"error: {e.source}: {' '.join(str(e).split())}", file=sys.stderr)
         return 1

@@ -88,6 +88,8 @@ class Network:
         parts = urllib.parse.urlsplit(url)
         self.requests.append(
             types.SimpleNamespace(
+                method=req.get_method(),
+                body=req.data,
                 url=url,
                 path=urllib.parse.unquote(parts.path),
                 query=dict(urllib.parse.parse_qsl(parts.query)),
