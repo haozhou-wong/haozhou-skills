@@ -1,0 +1,1 @@
+{"result": {"query": "qwxzzzv* nonexistentterm*", "status": {"@code": "200", "text": "OK"}, "time": {"@unit": "msecs", "text": "0.10"}, "completions": {"@total": "0", "@computed": "0", "@sent": "0"}, "hits": {"@total": "0", "@computed": "0", "@sent": "0", "@first": "0"}}}

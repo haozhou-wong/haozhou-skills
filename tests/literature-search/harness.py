@@ -20,6 +20,8 @@ SCRIPT = HERE.parents[1] / "skills/literature-search/scripts/literature_search.p
 # 各数据源请求网址的前缀，用于 Network.add
 S2 = "https://api.semanticscholar.org/graph/v1/"
 OPENALEX = "https://api.openalex.org/"
+ARXIV = "https://export.arxiv.org/"
+DBLP = "https://dblp.org/"
 
 
 def load_script():

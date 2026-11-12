@@ -63,6 +63,34 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((result["source"], result["count"]), ("openalex", 3))
         self.assertGreater(result["total"], 3)
 
+    def search(self, source):
+        """只查一个数据源，返回检索结果。"""
+        code, out, err = run_cli("search", "attention is all you need", "--source", source, "--year", "2017", "--limit", "3")
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertNotIn("errors", result)
+        self.assertEqual(result["count"], len(result["results"]))
+        self.assertTrue(result["results"])
+        for record in result["results"]:
+            self.assertEqual((record["sources"], record["year"]), ([source], 2017))
+        return result["results"]
+
+    def test_s2_search(self):
+        self.assertIn("204e3073870fae3d05bcbc2f6a8e263d9b72e776", [r.get("s2_id") for r in self.search("s2")])
+
+    def test_openalex_search(self):
+        self.assertIn("W2626778328", [r.get("openalex_id") for r in self.search("openalex")])
+
+    def test_dblp_search(self):
+        # 会议记录与 CoRR 记录标题相同，合并后保留排在前面的会议记录
+        self.assertIn("conf/nips/VaswaniSPUJGKP17", [r.get("dblp_key") for r in self.search("dblp")])
+
+    def test_arxiv_search(self):
+        # arXiv 对原始检索词按词取“或”，排名靠前的不一定是这篇论文，只检查记录完整
+        for record in self.search("arxiv"):
+            self.assertIn("arxiv_id", record)
+            self.assertIn("abstract", record)
+
 
 if __name__ == "__main__":
     unittest.main()

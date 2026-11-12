@@ -1,0 +1,103 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/ENLMLiSFzS+N6riOKXDsR0OYLjM</id>
+  <title>arXiv Query: search_query=(all:attention OR all:is OR all:all OR all:you OR all:need) AND submittedDate:"201701010000 TO 201712312359"&amp;id_list=&amp;start=0&amp;max_results=3</title>
+  <updated>2026-11-12T11:16:38Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=(all:attention+OR+(all:is+OR+(all:all+OR+(all:you+OR+all:need))))+AND+submittedDate:%22201701010000+TO+201712312359%22&amp;start=0&amp;max_results=3&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>3</opensearch:itemsPerPage>
+  <opensearch:totalResults>25990</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/1706.03762v7</id>
+    <title>Attention Is All You Need</title>
+    <updated>2023-08-02T00:41:18Z</updated>
+    <link href="https://arxiv.org/abs/1706.03762v7" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1706.03762v7" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The dominant sequence transduction models are based on complex recurrent or convolutional neural networks in an encoder-decoder configuration. The best performing models also connect the encoder and decoder through an attention mechanism. We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely. Experiments on two machine translation tasks show these models to be superior in quality while being more parallelizable and requiring significantly less time to train. Our model achieves 28.4 BLEU on the WMT 2014 English-to-German translation task, improving over the existing best results, including ensembles by over 2 BLEU. On the WMT 2014 English-to-French translation task, our model establishes a new single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs, a small fraction of the training costs of the best models from the literature. We show that the Transformer generalizes well to other tasks by applying it successfully to English constituency parsing both with large and limited training data.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2017-06-12T17:57:34Z</published>
+    <arxiv:comment>15 pages, 5 figures</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Ashish Vaswani</name>
+    </author>
+    <author>
+      <name>Noam Shazeer</name>
+    </author>
+    <author>
+      <name>Niki Parmar</name>
+    </author>
+    <author>
+      <name>Jakob Uszkoreit</name>
+    </author>
+    <author>
+      <name>Llion Jones</name>
+    </author>
+    <author>
+      <name>Aidan N. Gomez</name>
+    </author>
+    <author>
+      <name>Lukasz Kaiser</name>
+    </author>
+    <author>
+      <name>Illia Polosukhin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1709.05011v10</id>
+    <title>ImageNet Training in Minutes</title>
+    <updated>2018-01-31T05:15:27Z</updated>
+    <link href="https://arxiv.org/abs/1709.05011v10" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1709.05011v10" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Finishing 90-epoch ImageNet-1k training with ResNet-50 on a NVIDIA M40 GPU takes 14 days. This training requires 10^18 single precision operations in total. On the other hand, the world's current fastest supercomputer can finish 2 * 10^17 single precision operations per second (Dongarra et al 2017, https://www.top500.org/lists/2017/06/). If we can make full use of the supercomputer for DNN training, we should be able to finish the 90-epoch ResNet-50 training in one minute. However, the current bottleneck for fast DNN training is in the algorithm level. Specifically, the current batch size (e.g. 512) is too small to make efficient use of many processors. For large-scale DNN training, we focus on using large-batch data-parallelism synchronous SGD without losing accuracy in the fixed epochs. The LARS algorithm (You, Gitman, Ginsburg, 2017, arXiv:1708.03888) enables us to scale the batch size to extremely large case (e.g. 32K). We finish the 100-epoch ImageNet training with AlexNet in 11 minutes on 1024 CPUs. About three times faster than Facebook's result (Goyal et al 2017, arXiv:1706.02677), we finish the 90-epoch ImageNet training with ResNet-50 in 20 minutes on 2048 KNLs without losing accuracy. State-of-the-art ImageNet training speed with ResNet-50 is 74.9% top-1 test accuracy in 15 minutes. We got 74.9% top-1 test accuracy in 64 epochs, which only needs 14 minutes. Furthermore, when we increase the batch size to above 16K, our accuracy is much higher than Facebook's on corresponding batch sizes. Our source code is available upon request.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2017-09-14T23:59:52Z</published>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Yang You</name>
+    </author>
+    <author>
+      <name>Zhao Zhang</name>
+    </author>
+    <author>
+      <name>Cho-Jui Hsieh</name>
+    </author>
+    <author>
+      <name>James Demmel</name>
+    </author>
+    <author>
+      <name>Kurt Keutzer</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1705.09506v1</id>
+    <title>Fundamental precision limit of a Mach-Zehnder interferometric sensor when one of the inputs is the vacuum</title>
+    <updated>2017-05-26T10:00:16Z</updated>
+    <link href="https://arxiv.org/abs/1705.09506v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1705.09506v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>In the lore of quantum metrology, one often hears (or reads) the following no-go theorem: If you put vacuum into one input port of a balanced Mach-Zehnder Interferometer, then no matter what you put into the other input port, and no matter what your detection scheme, the sensitivity can never be better than the shot noise limit (SNL). Often the proof of this theorem is cited to be in Ref. [C. Caves, Phys. Rev. D 23, 1693 (1981)], but upon further inspection, no such claim is made there. A quantum-Fisher-information-based argument suggestive of this no-go theorem appears in Ref. [M. Lang and C. Caves, Phys. Rev. Lett. 111, 173601 (2013)], but is not stated in its full generality. Here we thoroughly explore this no-go theorem and give the rigorous statement: the no-go theorem holds whenever the unknown phase shift is split between both arms of the interferometer, but remarkably does not hold when only one arm has the unknown phase shift. In the latter scenario, we provide an explicit measurement strategy that beats the SNL. We also point out that these two scenarios are physically different and correspond to different types of sensing applications.</summary>
+    <category term="quant-ph" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2017-05-26T10:00:16Z</published>
+    <arxiv:comment>9 pages, 2 figures</arxiv:comment>
+    <arxiv:primary_category term="quant-ph"/>
+    <arxiv:journal_ref>Phys. Rev. A 96, 052118 (2017)</arxiv:journal_ref>
+    <author>
+      <name>Masahiro Takeoka</name>
+    </author>
+    <author>
+      <name>Kaushik P. Seshadreesan</name>
+    </author>
+    <author>
+      <name>Chenglong You</name>
+    </author>
+    <author>
+      <name>Shuro Izumi</name>
+    </author>
+    <author>
+      <name>Jonathan P. Dowling</name>
+    </author>
+    <arxiv:doi>10.1103/PhysRevA.96.052118</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1103/PhysRevA.96.052118" title="doi"/>
+  </entry>
+</feed>

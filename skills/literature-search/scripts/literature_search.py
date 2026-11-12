@@ -4,22 +4,28 @@
 from __future__ import annotations
 
 import argparse
+import collections
+import concurrent.futures
+import html
 import http.client
 import json
 import os
 import re
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 __version__ = "0.1.0"
 
 S2_API = "https://api.semanticscholar.org/graph/v1"
 S2_FIELDS = "paperId,corpusId,externalIds,title,authors,year,venue,citationCount"
 S2_CITATIONS_CAP = 10000  # 施引文献接口的硬限制：offset 加 limit 必须小于它
+S2_SEARCH_CAP = 1000  # 检索接口的硬限制，同上
 
 OPENALEX_API = "https://api.openalex.org"
 OPENALEX_ARXIV_SOURCE = "https://openalex.org/S4306400194"
@@ -27,11 +33,16 @@ OPENALEX_SELECT = "id,doi,title,display_name,publication_year,primary_location,a
 OPENALEX_SORTS = {"citations": "cited_by_count:desc", "date": "publication_date:desc"}
 KEY_VARS = {"s2": "S2_API_KEY", "openalex": "OPENALEX_API_KEY"}
 
+DBLP_API = "https://dblp.org/search/publ/api"
+ARXIV_API = "https://export.arxiv.org/api/query"
+ATOM = "{http://www.w3.org/2005/Atom}"
+ARXIV_NS = "{http://arxiv.org/schemas/atom}"
+
 INTERVALS = {"arxiv": 3.0, "s2": 1.0, "dblp": 1.0, "openalex": 0.1}  # 最小请求间隔，秒
-MAX_WAIT = 30.0  # 一次调用的总等待上限，秒
+MAX_WAIT = 30.0  # 一次调用的总等待上限，秒。search 并发查询，每个数据源各自计算
 LOCK_STALE = 30.0  # 锁持有超过这个秒数视为失效
 BACKOFF = (2.0, 4.0, 8.0)  # 没有 Retry-After 时每次重试前的等待，秒
-_waited = 0.0  # 本次调用已等待的秒数
+_budget = threading.local()  # waited 为本线程已等待的秒数
 
 # 新式编号如 2307.09288，旧式编号如 hep-th/9901001、math.GT/0309136
 ARXIV_NUMBER = r"\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7}"
@@ -86,12 +97,11 @@ def http_error_message(source: str, e: urllib.error.HTTPError) -> str:
 
 
 def wait(seconds: float) -> bool:
-    """等待并计入一次调用的总等待。会超过上限时不等待，返回 False。"""
-    global _waited
-    if _waited + seconds > MAX_WAIT:
+    """等待并计入本线程的总等待。会超过上限时不等待，返回 False。"""
+    if _budget.waited + seconds > MAX_WAIT:
         return False
     if seconds > 0:
-        _waited += seconds
+        _budget.waited += seconds
         time.sleep(seconds)
     return True
 
@@ -127,7 +137,7 @@ def throttle(source: str) -> None:
             last = 0.0
         now = time.time()
         delay = max(0.0, last + INTERVALS[source] - now)
-        if _waited + delay > MAX_WAIT:
+        if _budget.waited + delay > MAX_WAIT:
             raise SourceError(source, f"等待限速超过 {MAX_WAIT:g} 秒上限")
         with open(state, "w") as f:
             f.write(str(now + delay))
@@ -208,7 +218,7 @@ def parse_record(source: str, convert, data) -> dict:
     """把数据源的响应转成论文记录，字段类型不对时按失败处理。"""
     try:
         return convert(data)
-    except (AttributeError, KeyError, TypeError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         raise SourceError(source, "返回内容的字段格式不对") from None
 
 
@@ -244,6 +254,27 @@ def s2_links(paper_id: str, args) -> dict:
         results += [parse_record("s2", lambda item: s2_record(item[key]), item) for item in page["data"]]
         if page.get("next") is None or not page["data"] or len(results) >= args.limit:
             return {"source": "s2", "count": len(results), "results": results}
+
+
+def s2_search(query: str, year: str | None, limit: int) -> list:
+    params = {"query": query, "fields": S2_FIELDS + ",abstract"}
+    if year:
+        params["year"] = year
+    results = []
+    while True:
+        size = min(limit - len(results), 100, S2_SEARCH_CAP - 1 - len(results))
+        if size == 0:
+            raise SourceError(
+                "s2", f"检索接口要求 offset 加 limit 小于 {S2_SEARCH_CAP}，取到 {len(results)} 条时结果还没取完。请减小 --limit"
+            )
+        query_string = urllib.parse.urlencode({**params, "offset": len(results), "limit": size})
+        page = request_json("s2", f"{S2_API}/paper/search?{query_string}")
+        if not (isinstance(page, dict) and isinstance(page.get("total"), int) and isinstance(page.get("data", []), list)):
+            raise SourceError("s2", "返回内容不是论文列表")
+        data = page.get("data", [])  # 零结果时没有 data
+        results += [parse_record("s2", s2_record, p) for p in data]
+        if page.get("next") is None or not data or len(results) >= limit:
+            return results
 
 
 def openalex_abstract(index: dict | None) -> str | None:
@@ -333,7 +364,170 @@ def openalex_references(paper_id: str, args) -> dict:
     return {"source": "openalex", "count": len(results), "total": len(refs), "results": results}
 
 
+def openalex_search(query: str, year: str | None, limit: int) -> list:
+    params = {"search": query}
+    if year:
+        params["filter"] = f"publication_year:{year}"
+    return openalex_list(params, limit, abstract=True)[0]
+
+
+def year_bounds(year: str) -> tuple[str, str]:
+    start, _, end = year.partition("-")
+    return start, end or start
+
+
+def arxiv_text(element, tag: str) -> str:
+    return " ".join((element.findtext(tag) or "").split())
+
+
+def arxiv_record(entry) -> dict:
+    arxiv = ARXIV_URL.search(entry.findtext(ATOM + "id") or "")  # 条目 id 带版本号
+    published = entry.findtext(ATOM + "published") or ""
+    return record(
+        title=arxiv_text(entry, ATOM + "title"),
+        authors=[arxiv_text(a, ATOM + "name") for a in entry.findall(ATOM + "author")],
+        year=int(published[:4]) if published else None,
+        abstract=arxiv_text(entry, ATOM + "summary"),
+        doi=arxiv_text(entry, ARXIV_NS + "doi").lower(),
+        arxiv_id=arxiv and arxiv.group(1),
+    )
+
+
+def arxiv_search(query: str, year: str | None, limit: int) -> list:
+    if year:  # 不加括号时结果数会变
+        start, end = year_bounds(year)
+        query = f"({query}) AND submittedDate:[{start}01010000 TO {end}12312359]"
+    results = []
+    while True:
+        size = min(limit - len(results), 2000)  # 官方建议每次最多取 2000 条
+        params = {"search_query": query, "start": len(results), "max_results": size}
+        body = request("arxiv", f"{ARXIV_API}?{urllib.parse.urlencode(params)}")
+        if body.strip() == b"Rate exceeded.":
+            raise SourceError("arxiv", "请求被限流（Rate exceeded.）")
+        try:
+            feed = ET.fromstring(body)
+        except ET.ParseError:
+            feed = None
+        if feed is None or feed.tag != ATOM + "feed":
+            raise SourceError("arxiv", "返回内容不是 Atom XML")
+        entries = feed.findall(ATOM + "entry")
+        for entry in entries:  # 参数错误时返回 2xx，feed 里只有一条标题为 Error 的条目
+            if entry.findtext(ATOM + "title") == "Error":
+                raise SourceError("arxiv", f"返回了错误条目：{arxiv_text(entry, ATOM + 'summary')}")
+        results += [parse_record("arxiv", arxiv_record, e) for e in entries]
+        if len(entries) < size or len(results) >= limit:
+            return results
+
+
+def dblp_record(info: dict) -> dict:
+    authors = (info.get("authors") or {}).get("author") or []
+    if isinstance(authors, dict):  # 只有一个作者时是对象
+        authors = [authors]
+    doi = (info.get("doi") or "").lower()
+    arxiv = ARXIV_DOI.fullmatch(doi)  # CoRR 记录带 arXiv 的 DataCite DOI
+    return record(
+        title=re.sub(r"\.$", "", html.unescape(info.get("title") or "")),  # DBLP 标题末尾带句点
+        authors=[re.sub(r" \d{4}$", "", html.unescape(a["text"])) for a in authors],  # 去掉同名作者的编号，如 0001
+        year=int(info["year"]) if info.get("year") else None,
+        venue=info.get("venue"),
+        doi=doi,
+        arxiv_id=arxiv and arxiv.group(1),
+        dblp_key=info.get("key"),
+    )
+
+
+def dblp_search(query: str, year: str | None, limit: int) -> list:
+    if year:  # 不支持区间写法，展开成用竖线连接的多个年份
+        start, end = year_bounds(year)
+        query += " " + "|".join(f"year:{y}:" for y in range(int(start), int(end) + 1))
+    results = []
+    while True:
+        size = min(limit - len(results), 1000)
+        # app 参数绕过 Anubis 人机验证，见 docs/adr/0001-dblp-app-parameter.md
+        params = {"q": query, "format": "json", "h": size, "f": len(results), "c": 0, "app": "literature-search"}
+        data = request_json("dblp", f"{DBLP_API}?{urllib.parse.urlencode(params)}")
+        hits = parse_record("dblp", lambda d: d["result"]["hits"].get("hit", []), data)  # 零结果时没有 hit
+        if not isinstance(hits, list):
+            raise SourceError("dblp", "返回内容不是论文列表")
+        results += [parse_record("dblp", lambda hit: dblp_record(hit["info"]), hit) for hit in hits]
+        if len(hits) < size or len(results) >= limit:
+            return results
+
+
 PAPER_LOOKUPS = {"s2": s2_paper, "openalex": openalex_paper}
+SEARCHES = {"s2": s2_search, "openalex": openalex_search, "dblp": dblp_search, "arxiv": arxiv_search}  # 顺序即合并时的优先级
+
+
+def dedup_keys(rec: dict) -> list:
+    title = "".join(c for c in (rec.get("title") or "").lower() if c.isalnum())
+    return [key for key in (("doi", rec.get("doi")), ("arxiv", rec.get("arxiv_id")), ("title", title)) if key[1]]
+
+
+def merge(lists: dict, limit: int) -> list:
+    """lists 为各数据源按排名排列的记录。任一去重键相同即归为一组，按各数据源的排名轮流取组。"""
+    entries = [(source, rec) for source in SEARCHES for rec in lists.get(source, [])]  # 按优先级、再按排名
+    parent = list(range(len(entries)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    owner = {}  # 去重键 -> 首个带这个键的记录
+    for i, (_, rec) in enumerate(entries):
+        for key in dedup_keys(rec):
+            if key in owner:
+                a, b = sorted((root(owner[key]), root(i)))
+                parent[b] = a  # 组的根总是组内优先级最高的记录
+            else:
+                owner[key] = i
+    groups = {}
+    for i in range(len(entries)):
+        groups.setdefault(root(i), []).append(entries[i])
+
+    queues = [collections.deque(root(i) for i, (s, _) in enumerate(entries) if s == source) for source in SEARCHES]
+    picked = {}  # 按取出顺序排列的组根
+    while len(picked) < limit and any(queues):
+        for queue in queues:
+            while queue and queue[0] in picked:
+                queue.popleft()
+            if queue and len(picked) < limit:
+                picked[queue.popleft()] = None
+
+    results = []
+    for group in map(groups.get, picked):
+        merged, counts = {}, {}
+        for _, rec in group:  # 缺失字段按优先级从组内补齐
+            for field, value in rec.items():
+                merged.setdefault(field, value)
+            for source, count in rec.get("citation_counts", {}).items():
+                counts.setdefault(source, count)
+        if counts:
+            merged["citation_counts"] = counts
+        merged["sources"] = list(dict.fromkeys(source for source, _ in group))
+        results.append(merged)
+    return results
+
+
+def search_source(source: str, args) -> list:
+    _budget.waited = 0.0  # 线程池的线程可能被复用
+    return SEARCHES[source](args.query, args.year, args.limit)
+
+
+def search(args) -> dict:
+    with concurrent.futures.ThreadPoolExecutor(len(args.source)) as pool:
+        futures = {source: pool.submit(search_source, source, args) for source in args.source}
+    lists, errors = {}, {}
+    for source, future in futures.items():
+        try:
+            lists[source] = future.result()
+        except SourceError as e:
+            errors[source] = " ".join(str(e).split())
+    if not lists:  # 错误行写成 error: s2: <信息>; dblp: <信息>
+        (source, message), *others = errors.items()
+        raise SourceError(source, "; ".join([message] + [f"{s}: {m}" for s, m in others]))
+    results = merge(lists, args.limit)
+    return {"count": len(results), "results": results, **({"errors": errors} if errors else {})}
 
 
 DEFAULT_SOURCES = {"paper": "s2", "citations": "openalex", "references": "s2"}
@@ -353,9 +547,29 @@ def year_range(text: str) -> str:
     return text
 
 
+def source_list(text: str) -> list:
+    """逗号分隔的数据源，按合并优先级排列。"""
+    sources = text.split(",")
+    unknown = [s for s in sources if s not in SEARCHES]
+    if unknown:
+        raise argparse.ArgumentTypeError(f"未知的数据源：{','.join(unknown)}，可选 {','.join(SEARCHES)}")
+    return [s for s in SEARCHES if s in sources]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="literature_search.py", description="学术文献检索。")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    search_command = commands.add_parser(
+        "search", help="在多个数据源检索论文，合并去重", description="同时检索多个数据源，合并去重，记录带完整摘要。"
+    )
+    search_command.add_argument("query", help="检索词，原样传给各数据源")
+    search_command.add_argument(
+        "--source", type=source_list, default=list(SEARCHES), help=f"逗号分隔的数据源，默认全部：{','.join(SEARCHES)}"
+    )
+    search_command.add_argument("--limit", type=positive_int, default=20, help="合并去重后的返回条数，默认 20")
+    search_command.add_argument("--year", type=year_range, help="单个年份或闭区间，如 2023 或 2023-2025")
+    search_command.add_argument("--output", metavar="FILE", help="把完整 JSON 写入文件，stdout 只输出摘要")
 
     def id_command(name: str, summary: str, description: str) -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=summary, description=description)
@@ -397,24 +611,26 @@ def emit(result: dict, output: str | None = None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    global _waited
-    _waited = 0.0
+    _budget.waited = 0.0
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "config":
         emit({var: bool(api_key(source)) for source, var in KEY_VARS.items()})
         return 0
+    if args.command != "search":
+        try:
+            paper_id, implied = resolve_id(args.id)
+        except ValueError as e:
+            parser.error(str(e))
+        if implied and args.source and args.source != implied:
+            parser.error(f"{args.id} 只能查 {implied}，与 --source {args.source} 冲突")
+        source = implied or args.source or DEFAULT_SOURCES[args.command]
+        if source == "s2" and getattr(args, "sort", None):
+            parser.error("--sort 只对 openalex 有效，S2 的施引文献不支持排序")
     try:
-        paper_id, implied = resolve_id(args.id)
-    except ValueError as e:
-        parser.error(str(e))
-    if implied and args.source and args.source != implied:
-        parser.error(f"{args.id} 只能查 {implied}，与 --source {args.source} 冲突")
-    source = implied or args.source or DEFAULT_SOURCES[args.command]
-    if source == "s2" and getattr(args, "sort", None):
-        parser.error("--sort 只对 openalex 有效，S2 的施引文献不支持排序")
-    try:
-        if args.command == "paper":
+        if args.command == "search":
+            result = search(args)
+        elif args.command == "paper":
             result = {"source": source, "count": 1, "results": [PAPER_LOOKUPS[source](paper_id)]}
         elif source == "s2":
             result = s2_links(paper_id, args)
@@ -423,6 +639,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = openalex_references(paper_id, args)
         emit(result, args.output)
+        if result.get("errors"):
+            failures = "; ".join(f"{source}: {message}" for source, message in result["errors"].items())
+            print(f"warning: 部分数据源失败，结果不完整：{failures}", file=sys.stderr)
     except SourceError as e:
         print(f"error: {e.source}: {' '.join(str(e).split())}", file=sys.stderr)
         return 1
