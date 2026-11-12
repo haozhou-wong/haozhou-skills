@@ -25,6 +25,15 @@ class OutputFileTest(CliTestCase):
         self.assertEqual(saved["count"], 1)
         self.assertEqual(saved["results"][0]["s2_id"], "df2b0e26d0599ce3e70df8a9da02e51594e0e992")
 
+    def test_output_summary_carries_the_total(self):
+        self.net.add(OPENALEX, fixture("openalex_bitnet_citations.json"))
+        path = str(self.cache_dir / "citations.json")
+
+        code, out, err = self.cli("citations", "W4392271821", "--output", path)
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"output": path, "count": 2, "total": 266})
+
     def test_unwritable_output_fails_with_one_line(self):
         self.net.add(S2, fixture("s2_bert.json"))
         path = str(self.cache_dir / "missing-dir" / "bert.json")

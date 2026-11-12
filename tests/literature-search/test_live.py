@@ -29,6 +29,40 @@ class LiveTest(unittest.TestCase):
         self.assertIn("abstract", record)
         self.assertIn("openalex", record["citation_counts"])
 
+    def links(self, *argv):
+        code, out, err = run_cli(*argv)
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(result["count"], len(result["results"]))
+        return result
+
+    def test_openalex_citations(self):
+        result = self.links("citations", "arXiv:1810.04805", "--limit", "3")
+
+        self.assertEqual((result["source"], result["count"]), ("openalex", 3))
+        self.assertGreater(result["total"], 1000)
+        self.assertIn("openalex_id", result["results"][0])
+
+    def test_s2_citations(self):
+        result = self.links("citations", "arXiv:1810.04805", "--source", "s2", "--year", "2024", "--limit", "3")
+
+        self.assertEqual((result["source"], result["count"]), ("s2", 3))
+        self.assertNotIn("total", result)
+        self.assertEqual(result["results"][0]["year"], 2024)
+
+    def test_s2_references(self):
+        result = self.links("references", "arXiv:2307.09288", "--limit", "200")
+
+        self.assertEqual(result["source"], "s2")
+        self.assertGreater(result["count"], 100)
+        self.assertNotIn("total", result)
+
+    def test_openalex_references(self):
+        result = self.links("references", "arXiv:2307.09288", "--source", "openalex", "--limit", "3")
+
+        self.assertEqual((result["source"], result["count"]), ("openalex", 3))
+        self.assertGreater(result["total"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

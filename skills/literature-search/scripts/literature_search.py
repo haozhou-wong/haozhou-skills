@@ -18,10 +18,13 @@ import urllib.request
 __version__ = "0.1.0"
 
 S2_API = "https://api.semanticscholar.org/graph/v1"
-S2_FIELDS = "paperId,corpusId,externalIds,title,authors,year,venue,abstract,citationCount"
+S2_FIELDS = "paperId,corpusId,externalIds,title,authors,year,venue,citationCount"
+S2_CITATIONS_CAP = 10000  # 施引文献接口的硬限制：offset 加 limit 必须小于它
 
 OPENALEX_API = "https://api.openalex.org"
 OPENALEX_ARXIV_SOURCE = "https://openalex.org/S4306400194"
+OPENALEX_SELECT = "id,doi,title,display_name,publication_year,primary_location,authorships,locations,cited_by_count"
+OPENALEX_SORTS = {"citations": "cited_by_count:desc", "date": "publication_date:desc"}
 KEY_VARS = {"s2": "S2_API_KEY", "openalex": "OPENALEX_API_KEY"}
 
 INTERVALS = {"arxiv": 3.0, "s2": 1.0, "dblp": 1.0, "openalex": 0.1}  # 最小请求间隔，秒
@@ -210,11 +213,37 @@ def parse_record(source: str, convert, data) -> dict:
 
 
 def s2_paper(paper_id: str) -> dict:
-    query = urllib.parse.urlencode({"fields": S2_FIELDS})
+    query = urllib.parse.urlencode({"fields": S2_FIELDS + ",abstract"})
     paper = request_json("s2", f"{S2_API}/paper/{urllib.parse.quote(paper_id, safe=':/')}?{query}")
     if not (isinstance(paper, dict) and paper.get("paperId")):
         raise SourceError("s2", "返回内容不是论文记录")
     return parse_record("s2", s2_record, paper)
+
+
+def s2_links(paper_id: str, args) -> dict:
+    """施引文献（citations）或参考文献（references），按 offset 翻页。"""
+    key = "citingPaper" if args.command == "citations" else "citedPaper"
+    params = {"fields": S2_FIELDS + (",abstract" if args.abstract else "")}
+    if getattr(args, "year", None):  # 参考文献接口不支持年份过滤
+        params["publicationDateOrYear"] = args.year.replace("-", ":")
+    results = []
+    while True:
+        size = min(args.limit - len(results), 1000)
+        if args.command == "citations":
+            size = min(size, S2_CITATIONS_CAP - 1 - len(results))
+            if size == 0:
+                raise SourceError(
+                    "s2",
+                    f"施引文献接口要求 offset 加 limit 小于 {S2_CITATIONS_CAP}，取到 {len(results)} 条时结果还没取完。"
+                    "请减小 --limit 或改用 --source openalex",
+                )
+        query = urllib.parse.urlencode({**params, "offset": len(results), "limit": size})
+        page = request_json("s2", f"{S2_API}/paper/{urllib.parse.quote(paper_id, safe=':/')}/{args.command}?{query}")
+        if not (isinstance(page, dict) and isinstance(page.get("data"), list)):
+            raise SourceError("s2", "返回内容不是论文列表")
+        results += [parse_record("s2", lambda item: s2_record(item[key]), item) for item in page["data"]]
+        if page.get("next") is None or not page["data"] or len(results) >= args.limit:
+            return {"source": "s2", "count": len(results), "results": results}
 
 
 def openalex_abstract(index: dict | None) -> str | None:
@@ -250,27 +279,107 @@ def openalex_record(work: dict) -> dict:
     )
 
 
-def openalex_paper(paper_id: str) -> dict:
-    work = request_json("openalex", f"{OPENALEX_API}/works/{urllib.parse.quote(paper_id, safe=':/')}")
+def openalex_work(paper_id: str, **params) -> dict:
+    query = f"?{urllib.parse.urlencode(params)}" if params else ""
+    work = request_json("openalex", f"{OPENALEX_API}/works/{urllib.parse.quote(paper_id, safe=':/')}{query}")
     if not (isinstance(work, dict) and OPENALEX_ID.fullmatch(str(work.get("id")))):
         raise SourceError("openalex", "返回内容不是论文记录")
-    return parse_record("openalex", openalex_record, work)
+    return work
+
+
+def openalex_paper(paper_id: str) -> dict:
+    return parse_record("openalex", openalex_record, openalex_work(paper_id))
+
+
+def openalex_list(params: dict, limit: int, abstract: bool) -> tuple[list, int]:
+    """按过滤条件取论文列表，按需翻页。返回记录和数据源报告的结果总数。"""
+    select = OPENALEX_SELECT + (",abstract_inverted_index" if abstract else "")
+    by_cursor = limit > 10000  # 按页码翻页只能取前 10000 条
+    per_page = min(limit, 200)
+    results, page, cursor = [], 1, "*"
+    while True:
+        position = {"cursor": cursor} if by_cursor else {"page": page}
+        query = {**params, "select": select, "per-page": per_page, **position}
+        data = request_json("openalex", f"{OPENALEX_API}/works?{urllib.parse.urlencode(query)}")
+        meta = data.get("meta") if isinstance(data, dict) else None
+        if not (isinstance(meta, dict) and isinstance(meta.get("count"), int) and isinstance(data.get("results"), list)):
+            raise SourceError("openalex", "返回内容不是论文列表")
+        results += [parse_record("openalex", openalex_record, w) for w in data["results"]]
+        page, cursor = page + 1, meta.get("next_cursor")
+        if len(data["results"]) < per_page or len(results) >= min(limit, meta["count"]) or (by_cursor and not cursor):
+            return results[:limit], meta["count"]
+
+
+def openalex_citations(paper_id: str, args) -> dict:
+    if not OPENALEX_ID.fullmatch(paper_id):  # 施引过滤只认 OpenAlex ID
+        seed = openalex_work(paper_id, select="id")
+        paper_id = seed["id"].rsplit("/", 1)[-1]
+    filters = f"cites:{paper_id}" + (f",publication_year:{args.year}" if args.year else "")
+    sort = OPENALEX_SORTS[args.sort or "citations"]
+    results, total = openalex_list({"filter": filters, "sort": sort}, args.limit, args.abstract)
+    return {"source": "openalex", "count": len(results), "total": total, "results": results}
+
+
+def openalex_references(paper_id: str, args) -> dict:
+    """查出种子论文的参考文献 ID 列表，再分批补全成完整记录。"""
+    refs = openalex_work(paper_id, select="id,referenced_works").get("referenced_works")
+    if not (isinstance(refs, list) and all(isinstance(r, str) and OPENALEX_ID.fullmatch(r) for r in refs)):
+        raise SourceError("openalex", "返回内容的字段格式不对")
+    ids = [r.rsplit("/", 1)[-1] for r in refs[: args.limit]]
+    results = []
+    for start in range(0, len(ids), 100):  # OR 过滤每次最多 100 个值
+        batch = ids[start : start + 100]
+        results += openalex_list({"filter": "openalex:" + "|".join(batch)}, len(batch), args.abstract)[0]
+    return {"source": "openalex", "count": len(results), "total": len(refs), "results": results}
 
 
 PAPER_LOOKUPS = {"s2": s2_paper, "openalex": openalex_paper}
 
 
+DEFAULT_SOURCES = {"paper": "s2", "citations": "openalex", "references": "s2"}
+
+
+def positive_int(text: str) -> int:
+    if not re.fullmatch(r"[0-9]+", text) or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"应为正整数：{text}")
+    return int(text)
+
+
+def year_range(text: str) -> str:
+    """单个年份或闭区间，原样返回，如 2023 或 2023-2025。"""
+    match = re.fullmatch(r"([0-9]{4})(?:-([0-9]{4}))?", text)
+    if not match or (match.group(2) and match.group(1) > match.group(2)):
+        raise argparse.ArgumentTypeError(f"应为年份或年份区间，如 2023 或 2023-2025：{text}")
+    return text
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="literature_search.py", description="学术文献检索。")
     commands = parser.add_subparsers(dest="command", required=True)
-    paper = commands.add_parser("paper", help="查一篇论文的详情", description="查一篇论文的详情，带摘要。")
-    paper.add_argument(
-        "id",
-        help="DOI（10. 开头）、arXiv ID（可带 arXiv: 前缀和版本号）、S2 ID（40 位十六进制或 CorpusId:<数字>，只查 s2）"
-        "或 OpenAlex ID（W<数字>，只查 openalex）",
+
+    def id_command(name: str, summary: str, description: str) -> argparse.ArgumentParser:
+        command = commands.add_parser(name, help=summary, description=description)
+        command.add_argument(
+            "id",
+            help="DOI（10. 开头）、arXiv ID（可带 arXiv: 前缀和版本号）、S2 ID（40 位十六进制或 CorpusId:<数字>，只查 s2）"
+            "或 OpenAlex ID（W<数字>，只查 openalex）",
+        )
+        command.add_argument(
+            "--source", choices=list(PAPER_LOOKUPS), help=f"数据源，默认 {DEFAULT_SOURCES[name]}。S2 ID 和 OpenAlex ID 自动选源"
+        )
+        command.add_argument("--output", metavar="FILE", help="把完整 JSON 写入文件，stdout 只输出摘要")
+        return command
+
+    id_command("paper", "查一篇论文的详情", "查一篇论文的详情，带摘要。")
+    citations = id_command("citations", "查种子论文的施引文献", "查引用了种子论文的论文。")
+    references = id_command("references", "查种子论文的参考文献", "查种子论文引用的论文。")
+    for command in (citations, references):
+        command.add_argument("--limit", type=positive_int, default=50, help="返回条数，默认 50，超过单页上限时自动翻页")
+        command.add_argument("--abstract", action="store_true", help="记录带上摘要，默认不带")
+    citations.add_argument("--year", type=year_range, help="单个年份或闭区间，如 2023 或 2023-2025")
+    citations.add_argument(
+        "--sort", choices=list(OPENALEX_SORTS), help="citations 按被引次数从高到低（默认），date 按发表日期从新到旧。只对 openalex 有效"
     )
-    paper.add_argument("--source", choices=list(PAPER_LOOKUPS), help="数据源，默认 s2。S2 ID 和 OpenAlex ID 自动选源")
-    paper.add_argument("--output", metavar="FILE", help="把完整 JSON 写入文件，stdout 只输出摘要")
     commands.add_parser("config", help="报告 key 的环境变量是否已设置，不输出 key 的值")
     return parser
 
@@ -301,9 +410,19 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(e))
     if implied and args.source and args.source != implied:
         parser.error(f"{args.id} 只能查 {implied}，与 --source {args.source} 冲突")
-    source = implied or args.source or "s2"
+    source = implied or args.source or DEFAULT_SOURCES[args.command]
+    if source == "s2" and getattr(args, "sort", None):
+        parser.error("--sort 只对 openalex 有效，S2 的施引文献不支持排序")
     try:
-        emit({"source": source, "count": 1, "results": [PAPER_LOOKUPS[source](paper_id)]}, args.output)
+        if args.command == "paper":
+            result = {"source": source, "count": 1, "results": [PAPER_LOOKUPS[source](paper_id)]}
+        elif source == "s2":
+            result = s2_links(paper_id, args)
+        elif args.command == "citations":
+            result = openalex_citations(paper_id, args)
+        else:
+            result = openalex_references(paper_id, args)
+        emit(result, args.output)
     except SourceError as e:
         print(f"error: {e.source}: {' '.join(str(e).split())}", file=sys.stderr)
         return 1
