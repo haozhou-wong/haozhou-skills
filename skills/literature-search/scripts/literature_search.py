@@ -369,7 +369,8 @@ def openalex_paper(paper_id: str) -> dict:
 def openalex_list(params: dict, limit: int, abstract: bool) -> tuple[list, int]:
     """按过滤条件取论文列表，按需翻页。返回记录和数据源报告的结果总数。"""
     select = OPENALEX_SELECT + (",abstract_inverted_index" if abstract else "")
-    by_cursor = limit > 10000  # 按页码翻页只能取前 10000 条
+    # 按页码翻页只能取前 10000 条，游标翻页过了第一页就要 key
+    by_cursor = limit > 10000 and bool(api_key("openalex"))
     per_page = min(limit, 200)
     results, page, cursor = [], 1, "*"
     while True:
@@ -379,6 +380,12 @@ def openalex_list(params: dict, limit: int, abstract: bool) -> tuple[list, int]:
         meta = data.get("meta") if isinstance(data, dict) else None
         if not (isinstance(meta, dict) and isinstance(meta.get("count"), int) and isinstance(data.get("results"), list)):
             raise SourceError("openalex", "返回内容不是论文列表")
+        if not by_cursor and min(limit, meta["count"]) > 10000:
+            raise SourceError(
+                "openalex",
+                f"结果共 {meta['count']} 条，不带 key 时按页码翻页最多取 10000 条。"
+                f"请设置环境变量 {KEY_VARS['openalex']}，或把 --limit 减到 10000 以内",
+            )
         results += [parse_record("openalex", openalex_record, w) for w in data["results"]]
         page, cursor = page + 1, meta.get("next_cursor")
         if len(data["results"]) < per_page or len(results) >= min(limit, meta["count"]) or (by_cursor and not cursor):

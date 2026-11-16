@@ -1,6 +1,7 @@
 """citations 子命令：OpenAlex 和 S2 的施引文献、翻页、过滤与排序。"""
 
 import json
+import os
 import unittest
 
 from harness import OPENALEX, S2, CliTestCase, Reply, fixture
@@ -107,7 +108,27 @@ class CitationsOpenAlexPagingTest(CliTestCase):
         self.assertEqual((result["count"], result["total"]), (400, 400))
         self.assertEqual(len(self.net.requests), 2)
 
-    def test_limit_beyond_10000_pages_by_cursor(self):
+    def test_limit_beyond_10000_without_a_key_pages_by_number(self):
+        # OpenAlex 不带 key 时游标翻到第二页返回 401
+        self.net.add(OPENALEX, openalex_page(200, 470), openalex_page(200, 470), openalex_page(70, 470))
+
+        result = self.citations("--limit", "20000")
+
+        self.assertEqual((result["count"], result["total"]), (470, 470))
+        self.assertEqual([r.query["page"] for r in self.net.requests], ["1", "2", "3"])
+        self.assertNotIn("cursor", self.net.requests[0].query)
+
+    def test_more_than_10000_results_without_a_key_fail_after_the_first_page(self):
+        self.net.add(OPENALEX, openalex_page(200, 15000))
+
+        code, out, err = self.cli("citations", "W4392271821", "--limit", "20000")
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertRegex(err, r"\Aerror: openalex: [^\n]*10000[^\n]*OPENALEX_API_KEY[^\n]*\n\Z")
+        self.assertEqual(len(self.net.requests), 1)
+
+    def test_limit_beyond_10000_with_a_key_pages_by_cursor(self):
+        os.environ["OPENALEX_API_KEY"] = "openalex-secret-value"
         self.net.add(OPENALEX, openalex_page(200, 270, next_cursor="abc"), openalex_page(70, 270, next_cursor=""))
 
         result = self.citations("--limit", "10001")
