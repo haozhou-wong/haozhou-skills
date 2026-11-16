@@ -212,6 +212,7 @@ class SearchArxivTest(CliTestCase):
                 "title": "Attention Is All You Need",
                 "authors": ["Ashish Vaswani", "Noam Shazeer", "Niki Parmar", "Jakob Uszkoreit", "Llion Jones", "Aidan N. Gomez", "Lukasz Kaiser", "Illia Polosukhin"],
                 "year": 2017,
+                "venue": "arXiv",
                 "arxiv_id": "1706.03762",
                 "sources": ["arxiv"],
             },
@@ -277,7 +278,7 @@ class SearchMergeTest(CliTestCase):
                 "title": "Attention is All you Need",
                 "authors": ["Ashish Vaswani", "Noam Shazeer", "N. Parmar", "J. Uszkoreit", "L. Jones", "Aidan N. Gomez", "Lukasz Kaiser", "I. Polosukhin"],
                 "year": 2017,
-                "venue": "Neural Information Processing Systems",
+                "venue": "NIPS",
                 "doi": "10.48550/arxiv.1706.03762",
                 "arxiv_id": "1706.03762",
                 "s2_id": "204e3073870fae3d05bcbc2f6a8e263d9b72e776",
@@ -345,6 +346,107 @@ class SearchMergeTest(CliTestCase):
                 "sources": ["dblp", "arxiv"],
             },
         )
+
+    def test_preprint_venue_gives_way_to_a_conference_venue(self):
+        self.net.add(OPENALEX, fixture("openalex_search_attention.json"))  # 主要收录位置是 arXiv
+        self.net.add(DBLP, dblp_hits("dblp_search_attention.json", 0))  # NIPS 会议记录
+
+        code, out, err = self.cli("search", QUERY, "--source", "openalex,dblp")
+
+        self.assertEqual(code, 0, err)
+        first = json.loads(out)["results"][0]
+        self.assertEqual((first["sources"], first["venue"]), (["openalex", "dblp"], "NIPS"))
+
+    def test_corr_and_s2_arxiv_venues_also_give_way(self):
+        s2 = json.loads(S2_SEARCH)
+        s2["data"] = s2["data"][:1]
+        s2["data"][0]["venue"] = "arXiv.org"  # S2 对预印本的写法
+        cases = [
+            ("dblp", {DBLP: dblp_hits("dblp_search_attention.json", 1, 0)}),  # CoRR 记录排在会议记录前
+            ("s2,dblp", {S2: json.dumps(s2).encode(), DBLP: dblp_hits("dblp_search_attention.json", 0)}),
+        ]
+        for sources, replies in cases:
+            with self.subTest(sources):
+                for prefix, reply in replies.items():
+                    self.net.add(prefix, reply)
+
+                code, out, err = self.cli("search", QUERY, "--source", sources)
+
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out)["results"][0]["venue"], "NIPS")
+
+    def test_year_comes_with_the_venue(self):
+        # AdamW：OpenAlex 只有 2017 年的 arXiv 版本，DBLP 是 ICLR 2019
+        self.net.add(OPENALEX, fixture("openalex_search_adamw.json"))
+        self.net.add(DBLP, fixture("dblp_search_adamw.json"))
+
+        code, out, err = self.cli("search", "Decoupled Weight Decay Regularization", "--source", "openalex,dblp")
+
+        self.assertEqual(code, 0, err)
+        (merged,) = json.loads(out)["results"]
+        self.assertEqual((merged["venue"], merged["year"], merged["openalex_id"]), ("ICLR", 2019, "W2908510526"))
+
+    def test_venue_and_year_prefer_dblp_then_openalex_then_s2(self):
+        # S2 的 year 常是 arXiv 首发年份：AdamW 为 ICLR 加 2017，ResNet 为 CVPR 加 2015
+        cases = [
+            ("Decoupled Weight Decay Regularization", {S2: without_next("s2_search_adamw.json"), DBLP: fixture("dblp_search_adamw.json")}, "s2,dblp", ("ICLR", 2019)),
+            (
+                "Deep Residual Learning for Image Recognition",
+                {S2: without_next("s2_search_resnet.json"), OPENALEX: fixture("openalex_search_resnet.json")},  # OpenAlex 第二条是 CVPR 版本
+                "s2,openalex",
+                ("IEEE Computer Society Conference on Computer Vision and Pattern Recognition/Proceedings - IEEE Computer Society Conference on Computer Vision and Pattern Recognition/Proceedings", 2016),
+            ),
+            (
+                "Deep Residual Learning for Image Recognition",
+                {S2: without_next("s2_search_resnet.json"), OPENALEX: openalex_results("openalex_search_resnet.json", 0)},  # 只留 arXiv 版本
+                "s2,openalex",
+                ("Computer Vision and Pattern Recognition", 2015),
+            ),
+        ]
+        for query, replies, sources, expected in cases:
+            with self.subTest(expected):
+                for prefix, reply in replies.items():
+                    self.net.add(prefix, reply)
+
+                code, out, err = self.cli("search", query, "--source", sources)
+
+                self.assertEqual(code, 0, err)
+                merged = json.loads(out)["results"][0]
+                self.assertEqual((merged["venue"], merged["year"]), expected)
+
+    def test_without_a_formal_venue_the_last_source_in_order_is_used(self):
+        s2 = json.loads(S2_SEARCH)
+        s2["data"] = s2["data"][:1]
+        s2["data"][0]["venue"] = "arXiv.org"
+        cases = [
+            ("openalex,arxiv", {OPENALEX: fixture("openalex_search_attention.json"), ARXIV: fixture("arxiv_search_attention.xml")}, "arXiv"),
+            ("s2,openalex", {S2: json.dumps(s2).encode(), OPENALEX: fixture("openalex_search_attention.json")}, "arXiv.org"),  # 没有 arXiv 记录时落到 S2
+        ]
+        for sources, replies, venue in cases:
+            with self.subTest(sources):
+                for prefix, reply in replies.items():
+                    self.net.add(prefix, reply)
+
+                code, out, err = self.cli("search", QUERY, "--source", sources)
+
+                self.assertEqual(code, 0, err)
+                first = json.loads(out)["results"][0]
+                self.assertEqual((first["venue"], first["year"]), (venue, 2017))
+
+    def test_year_is_omitted_when_the_chosen_record_has_none(self):
+        s2 = json.loads(S2_SEARCH)
+        s2["data"] = s2["data"][:1]  # 年份 2017
+        dblp = json.loads(dblp_hits("dblp_search_attention.json", 0))
+        del dblp["result"]["hits"]["hit"][0]["info"]["year"]
+        self.net.add(S2, json.dumps(s2).encode())
+        self.net.add(DBLP, json.dumps(dblp).encode())
+
+        code, out, err = self.cli("search", QUERY, "--source", "s2,dblp")
+
+        self.assertEqual(code, 0, err)
+        first = json.loads(out)["results"][0]
+        self.assertEqual(first["venue"], "NIPS")
+        self.assertNotIn("year", first)
 
     def test_records_merge_through_a_third_record(self):
         # 四条记录两两之间最多共享一个键：S2 与 arXiv 共享 arXiv ID，arXiv 与 DBLP 共享标题，DBLP 与 OpenAlex 共享 DOI
@@ -588,6 +690,13 @@ class SearchFailureTest(CliTestCase):
                 self.assertEqual(out, "")
                 self.assertIn("error:", err)
         self.assertEqual(self.net.requests, [])
+
+
+def openalex_results(name, *keep):
+    """真实 OpenAlex 样例只留下序号为 keep 的记录。"""
+    body = json.loads(fixture(name))
+    body["results"] = [body["results"][i] for i in keep]
+    return json.dumps(body).encode()
 
 
 def dblp_hits(name, *keep):

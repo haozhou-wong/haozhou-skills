@@ -438,6 +438,7 @@ def arxiv_record(entry) -> dict:
         title=arxiv_text(entry, ATOM + "title"),
         authors=[arxiv_text(a, ATOM + "name") for a in entry.findall(ATOM + "author")],
         year=int(published[:4]) if published else None,
+        venue="arXiv",
         abstract=arxiv_text(entry, ATOM + "summary"),
         doi=arxiv_text(entry, ARXIV_NS + "doi").lower(),
         arxiv_id=arxiv and arxiv.group(1),
@@ -515,6 +516,8 @@ def dblp_search(query: str, year: str | None, limit: int) -> list:
 
 PAPER_LOOKUPS = {"s2": s2_paper, "openalex": openalex_paper}
 SEARCHES = {"s2": s2_search, "openalex": openalex_search, "dblp": dblp_search, "arxiv": arxiv_search}  # 顺序即合并时的优先级
+VENUE_ORDER = ["dblp", "openalex", "s2", "arxiv"]  # 合并时 venue 和 year 的优先级
+PREPRINT_VENUES = {"arxiv", "arxiv.org", "arxiv (cornell university)", "corr"}  # 各数据源对 arXiv 的写法，OpenAlex 新旧两种
 
 
 def dedup_keys(rec: dict) -> list:
@@ -561,6 +564,15 @@ def merge(lists: dict, limit: int) -> list:
                 merged.setdefault(field, value)
             for source, count in rec.get("citation_counts", {}).items():
                 counts.setdefault(source, count)
+        # venue 和 year 取自同一条记录：按 VENUE_ORDER 取第一条正式 venue，都没有就落到顺序里最后一个数据源
+        by_venue = sorted(group, key=lambda item: VENUE_ORDER.index(item[0]))  # 同一数据源内保持排名
+        last = next(rec for source, rec in by_venue if source == by_venue[-1][0])
+        chosen = next((rec for _, rec in by_venue if rec.get("venue") and rec["venue"].lower() not in PREPRINT_VENUES), last)
+        for field in ("venue", "year"):
+            if field in chosen:
+                merged[field] = chosen[field]
+            else:
+                merged.pop(field, None)
         if counts:
             merged["citation_counts"] = counts
         merged["sources"] = list(dict.fromkeys(source for source, _ in group))

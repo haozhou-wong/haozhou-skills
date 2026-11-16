@@ -1,0 +1,31 @@
+{
+"result":{
+"query":"Decoupled* Weight* Decay* Regularization*",
+"status":{
+"@code":"200",
+"text":"OK"
+},
+"time":{
+"@unit":"msecs",
+"text":"12.82"
+},
+"completions":{
+"@total":"1",
+"@computed":"1",
+"@sent":"0"
+},
+"hits":{
+"@total":"1",
+"@computed":"1",
+"@sent":"1",
+"@first":"0",
+"hit":[{
+"@score":"4",
+"@id":"3868454",
+"info":{"authors":{"author":[{"@pid":"69/8284","text":"Ilya Loshchilov"},{"@pid":"89/5383","text":"Frank Hutter"}]},"title":"Decoupled Weight Decay Regularization.","venue":"ICLR","year":"2019","type":"Conference and Workshop Papers","access":"open","key":"conf/iclr/LoshchilovH19","ee":"https://openreview.net/forum?id=Bkg6RiCqY7","url":"https://dblp.org/rec/conf/iclr/LoshchilovH19"},
+"url":"URL#3868454"
+}
+]
+}
+}
+}
