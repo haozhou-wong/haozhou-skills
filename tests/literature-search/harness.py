@@ -1,4 +1,4 @@
-"""测试公共部分：进程内调用入口函数，替换网络、时钟、key 和限速状态目录。"""
+"""测试公共部分：进程内调用入口函数，替换网络、时钟、key、限速状态目录和配置目录。"""
 
 import contextlib
 import email.message
@@ -115,10 +115,13 @@ class CliTestCase(unittest.TestCase):
         cache = tempfile.TemporaryDirectory()
         self.addCleanup(cache.cleanup)
         self.cache_dir = pathlib.Path(cache.name)
+        config = tempfile.TemporaryDirectory()
+        self.addCleanup(config.cleanup)
+        self.config_dir = pathlib.Path(config.name)
         self.clock = Clock()
         self.net = Network(self.clock)
         patches = [
-            mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache.name}),
+            mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache.name, "XDG_CONFIG_HOME": config.name}),
             mock.patch("urllib.request.urlopen", self.net.urlopen),
             mock.patch("time.time", self.clock.time),
             mock.patch("time.sleep", self.clock.sleep),
@@ -131,6 +134,11 @@ class CliTestCase(unittest.TestCase):
 
     def cli(self, *argv):
         return run_cli(*argv)
+
+    def write_config(self, text):
+        path = self.config_dir / "literature-search" / ".env"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
 
 def run_cli(*argv):

@@ -125,6 +125,7 @@ class CitationsOpenAlexPagingTest(CliTestCase):
 
         self.assertEqual((code, out), (1, ""))
         self.assertRegex(err, r"\Aerror: openalex: [^\n]*10000[^\n]*OPENALEX_API_KEY[^\n]*\n\Z")
+        self.assertIn(".env", err)
         self.assertEqual(len(self.net.requests), 1)
 
     def test_limit_beyond_10000_with_a_key_pages_by_cursor(self):

@@ -82,8 +82,32 @@ class SourceError(Exception):
         self.source = source
 
 
+def config_file() -> str:
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "literature-search", ".env")
+
+
+def read_config() -> dict:
+    """读取 .env 文件里每行的 名称=值，文件不存在时返回空字典。"""
+    try:
+        with open(config_file(), encoding="utf-8-sig") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return {}
+    # 注释行和空行解析出的名称不会与 key 同名，不必单独跳过
+    pairs = (line.partition("=") for line in lines)
+    return {name.strip().removeprefix("export ").strip(): value.strip().strip("\"'") for name, _, value in pairs}
+
+
 def api_key(source: str) -> str:
-    return os.environ.get(KEY_VARS.get(source, ""), "").strip()
+    """环境变量有非空值时用环境变量，否则用 .env 文件里的同名项。"""
+    var = KEY_VARS.get(source)
+    if not var:
+        return ""
+    return os.environ.get(var, "").strip() or read_config().get(var, "")
+
+
+def key_setting(source: str) -> str:
+    return f"{config_file()} 或环境变量中的 {KEY_VARS[source]}"
 
 
 def http_error_message(source: str, e: urllib.error.HTTPError) -> str:
@@ -98,7 +122,7 @@ def http_error_message(source: str, e: urllib.error.HTTPError) -> str:
         detail = body.get("error") or body.get("message")
     message = f"HTTP {e.code}：{detail}" if isinstance(detail, str) and detail else f"HTTP {e.code}"
     if e.code in (401, 403) and api_key(source):
-        message += f"，请检查环境变量 {KEY_VARS[source]} 是否有效"
+        message += f"，请检查 {key_setting(source)} 是否有效"
     return message
 
 
@@ -176,7 +200,7 @@ def request(source: str, url: str, body: dict | None = None) -> bytes:
                     raise SourceError(source, http_error_message(source, e)) from None
                 problem = "请求被限流（HTTP 429）" if e.code == 429 else f"服务器错误（HTTP {e.code}）"
                 if e.code == 429 and source in KEY_VARS and not key:
-                    hint = f"，设置环境变量 {KEY_VARS[source]} 可提高额度"
+                    hint = f"，设置 {key_setting(source)} 可提高额度"
                 try:
                     retry_after = max(0.0, float(e.headers.get("Retry-After", "")))
                 except ValueError:
@@ -384,7 +408,7 @@ def openalex_list(params: dict, limit: int, abstract: bool) -> tuple[list, int]:
             raise SourceError(
                 "openalex",
                 f"结果共 {meta['count']} 条，不带 key 时按页码翻页最多取 10000 条。"
-                f"请设置环境变量 {KEY_VARS['openalex']}，或把 --limit 减到 10000 以内",
+                f"请设置 {key_setting('openalex')}，或把 --limit 减到 10000 以内",
             )
         results += [parse_record("openalex", openalex_record, w) for w in data["results"]]
         page, cursor = page + 1, meta.get("next_cursor")
@@ -675,7 +699,7 @@ def build_parser() -> argparse.ArgumentParser:
     snippets.add_argument("--limit", type=positive_int, default=20, help=f"返回条数，默认 20，最多 {S2_SNIPPETS_CAP}")
     snippets.add_argument("--year", type=year_range, help="单个年份或闭区间，如 2023 或 2023-2025")
     snippets.add_argument("--output", metavar="FILE", help="把完整 JSON 写入文件，stdout 只输出摘要")
-    commands.add_parser("config", help="报告 key 的环境变量是否已设置，不输出 key 的值")
+    commands.add_parser("config", help="报告两个 key 是否已在环境变量或 .env 文件中设置，不输出 key 的值")
     return parser
 
 

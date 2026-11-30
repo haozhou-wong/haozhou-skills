@@ -108,6 +108,15 @@ class ConfigTest(CliTestCase):
         self.assertNotIn("s2-secret-value", out + err)
         self.assertEqual(self.net.requests, [])
 
+    def test_config_counts_keys_in_the_file(self):
+        self.write_config("OPENALEX_API_KEY=openalex-secret-value\n")
+
+        code, out, err = self.cli("config")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"S2_API_KEY": False, "OPENALEX_API_KEY": True})
+        self.assertNotIn("openalex-secret-value", out + err)
+
 
 if __name__ == "__main__":
     unittest.main()

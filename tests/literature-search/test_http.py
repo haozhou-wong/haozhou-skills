@@ -63,9 +63,53 @@ class HeaderTest(CliTestCase):
                 self.assertRegex(err, rf"\Aerror: {source}: [^\n]+\n\Z")
                 self.assertIn(reason, err)
                 self.assertIn(var, err)
+                self.assertIn(".env", err)
                 self.assertNotIn("secret-value", err)
                 # OpenAlex 的 message 字段夹带给 agent 的指令，不转述
                 self.assertNotIn("api-keys", err)
+
+
+class KeySourceTest(CliTestCase):
+    """key 来自环境变量或 .env 文件，环境变量有非空值时优先。"""
+
+    def sent_keys(self):
+        self.net.add(S2, fixture("s2_bert.json"))
+        self.net.add(OPENALEX, fixture("openalex_bert_arxiv.json"))
+        self.assertEqual(self.cli(*S2_PAPER)[0], 0)
+        self.assertEqual(self.cli(*OPENALEX_PAPER)[0], 0)
+        s2, openalex = self.net.requests
+        return s2.headers.get("x-api-key"), openalex.headers.get("authorization")
+
+    def test_keys_from_the_file(self):
+        self.write_config("S2_API_KEY=s2-file\nOPENALEX_API_KEY=openalex-file\n")
+
+        self.assertEqual(self.sent_keys(), ("s2-file", "Bearer openalex-file"))
+
+    def test_keys_from_the_environment(self):
+        os.environ["S2_API_KEY"] = "s2-env"
+        os.environ["OPENALEX_API_KEY"] = "openalex-env"
+
+        self.assertEqual(self.sent_keys(), ("s2-env", "Bearer openalex-env"))
+
+    def test_environment_wins_over_the_file_unless_empty(self):
+        self.write_config("S2_API_KEY=s2-file\nOPENALEX_API_KEY=openalex-file\n")
+        os.environ["S2_API_KEY"] = "s2-env"
+        os.environ["OPENALEX_API_KEY"] = ""
+
+        self.assertEqual(self.sent_keys(), ("s2-env", "Bearer openalex-file"))
+
+    def test_missing_file_means_anonymous_requests(self):
+        self.assertEqual(self.sent_keys(), (None, None))
+
+    def test_comments_and_blank_lines_are_ignored(self):
+        self.write_config("# literature-search\n\nS2_API_KEY=s2-file\n# S2_API_KEY=old-value\n\n")
+
+        self.assertEqual(self.sent_keys(), ("s2-file", None))
+
+    def test_export_prefix_quotes_and_bom_are_stripped(self):
+        self.write_config("﻿export S2_API_KEY=\"s2-file\"\n  OPENALEX_API_KEY = 'openalex-file'  \r\n")
+
+        self.assertEqual(self.sent_keys(), ("s2-file", "Bearer openalex-file"))
 
 
 class ThrottleTest(CliTestCase):
@@ -176,6 +220,7 @@ class RetryTest(CliTestCase):
                 self.assertEqual(self.gaps(), [2, 4, 8])
                 self.assertRegex(err, rf"\Aerror: {source}: [^\n]*429[^\n]*\n\Z")
                 self.assertIn(var, err)
+                self.assertIn(".env", err)
 
     def test_rate_limit_error_with_a_key_does_not_ask_to_set_it(self):
         os.environ["S2_API_KEY"] = "secret-value"

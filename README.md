@@ -94,43 +94,31 @@ mv <路径>.bak <路径>
 npx skills add haozhou-wong/haozhou-skills --skill literature-search
 ```
 
-literature-search 从两个环境变量读取 key：
+literature-search 用到两个 key：
 
-| 环境变量 | 用途 | 申请地址 |
-| -------- | ---- | -------- |
+| 名称 | 用途 | 申请地址 |
+| ---- | ---- | -------- |
 | `S2_API_KEY` | 获得独立的 S2 请求额度（每秒 1 次），不再与所有匿名用户共享每秒 1000 次的额度 | [semanticscholar.org](https://www.semanticscholar.org/product/api#api-key-form) |
 | `OPENALEX_API_KEY` | OpenAlex 每天的额度从 0.1 美元提高到 1 美元，每秒请求数从 10 次提高到 30 次，一次调用能取 10000 条以上结果 | [openalex.org](https://openalex.org/settings/api-key) |
 
 两个 key 都可以不设，但不设 S2 的 key 时，实测几乎所有 S2 请求都会被限流。`paper`、`references` 和 `snippets` 默认都查 S2，所以建议至少申请 S2 的 key。
 
-从终端启动 agent 时，在 shell 配置文件（如 `~/.zshrc` 或 `~/.bashrc`）末尾加上下面两行，新开一个终端再启动 agent：
+推荐把 key 写在 `~/.config/literature-search/.env`。脚本每次调用都会读这个文件，改完不用重启 agent，从终端、桌面版或 IDE 插件启动的 agent 都能读到。先创建文件，并设为只有自己可以读写：
 
 ```bash
-export S2_API_KEY="<S2 的 key>"
-export OPENALEX_API_KEY="<OpenAlex 的 key>"
+mkdir -p ~/.config/literature-search
+touch ~/.config/literature-search/.env
+chmod 600 ~/.config/literature-search/.env
 ```
 
-也可以写在 agent 自己的配置里，这样不依赖从哪里启动。桌面版、IDE 插件等不从终端启动的 agent 读不到 shell 配置文件，只能用这种方式。各 agent 的配置方法不同，请查阅各自的文档，改完重启 agent。下面以 Claude Code 和 Codex 为例。
+再用编辑器打开这个文件，写入下面两行，只申请了一个 key 就只写一行。不要用 `echo` 或 `cat` 在终端里写入，否则 key 会留在 shell 历史里。
 
-Claude Code 写在 `~/.claude/settings.json` 的 `env` 字段：
-
-```json
-{
-  "env": {
-    "S2_API_KEY": "<S2 的 key>",
-    "OPENALEX_API_KEY": "<OpenAlex 的 key>"
-  }
-}
+```dotenv
+S2_API_KEY=<S2 的 key>
+OPENALEX_API_KEY=<OpenAlex 的 key>
 ```
 
-Codex 写在 `~/.codex/config.toml`：
-
-```toml
-[shell_environment_policy]
-set = { S2_API_KEY = "<S2 的 key>", OPENALEX_API_KEY = "<OpenAlex 的 key>" }
-```
-
-key 只写在用户目录下的配置文件里。项目里的配置文件（如 `.claude/settings.json`、`.codex/config.toml`）可能随项目提交。
+设置了 `XDG_CONFIG_HOME` 时，文件位置是 `$XDG_CONFIG_HOME/literature-search/.env`。同名环境变量仍然有效，并且优先于文件。
 
 更新和卸载：
 
