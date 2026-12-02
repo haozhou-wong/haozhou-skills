@@ -129,12 +129,55 @@ npx skills remove literature-search
 
 安装到用户目录时，两条命令都加 `-g`。
 
+### travel-planner
+
+让 agent 帮忙安排国内旅行，覆盖三个阶段：出发前规划行程，旅途中遇到下雨、闭馆、身体不适等情况时调整行程，旅行回来后整理账单、总结经验。每次旅行在当前目录建一个文件夹，里面是一份 Markdown 旅行档案和一份 Excel 账单。旅行档案从规划一直写到行后复盘。账单在行后复盘时根据微信、支付宝等导出的账单原件生成，和预算对比。车次、票价、路线、天气等信息由 skill 自带的脚本联网查询，数据来自 flyai（飞猪）、高德、和风天气、美团和小红书。
+
+脚本用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 运行，flyai 和美团的命令行工具经 npx 运行，所以需要先装好 uv 和 Node.js。
+
+安装：
+
+```bash
+npx skills add haozhou-wong/haozhou-skills --skill travel-planner
+```
+
+key 写在 `~/.config/travel-planner/.env`。脚本每次调用都会读这个文件，改完不用重启 agent，从终端、桌面版或 IDE 插件启动的 agent 都能读到。先建好目录和文件，并设为只有自己可以访问：
+
+```bash
+mkdir -p ~/.config/travel-planner
+chmod 700 ~/.config/travel-planner
+touch ~/.config/travel-planner/.env
+chmod 600 ~/.config/travel-planner/.env
+```
+
+再用编辑器打开这个文件，按下面的格式写入，每行一个 `名称=值`。不要用 `echo` 或 `cat` 在终端里写入，否则 key 会留在 shell 历史里。
+
+```dotenv
+AMAP_API_KEY=<高德的 key>
+QWEATHER_API_KEY=<和风的 API KEY>
+QWEATHER_API_HOST=<和风的 API Host>
+FLYAI_API_KEY=<flyai 的 key>
+MEITUAN_HT_TOKEN=<美团的 Token>
+```
+
+设置了 `XDG_CONFIG_HOME` 时，文件位置是 `$XDG_CONFIG_HOME/travel-planner/.env`。同名环境变量仍然有效，并且优先于文件。
+
+更新和卸载：
+
+```bash
+npx skills update travel-planner
+npx skills remove travel-planner
+```
+
+安装到用户目录时，两条命令都加 `-g`。卸载 skill 不会删除 `~/.config/travel-planner/`，那里有 key 和旅行资料（`profile.md`，记录个人偏好和复盘经验），不再需要时手动删除。
+
 ## 致谢
 
 - [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills)：`AGENTS.global.md` 中行为指南部分的来源，MIT 许可证
 - [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)：`AGENTS.global.md` 中编码准则部分的来源，MIT 许可证
 - [openags/paper-search-mcp](https://github.com/openags/paper-search-mcp)：literature-search 的设计参考，MIT 许可证
 - [K-Dense-AI/scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills) 中的 [paper-lookup](https://github.com/K-Dense-AI/scientific-agent-skills/tree/main/skills/paper-lookup)：literature-search 的设计参考，MIT 许可证
+- [awangwang123/jianhao-travel-planner](https://github.com/awangwang123/jianhao-travel-planner)：travel-planner 中止损线和冲突信息并列写出的做法参考了它，MIT 许可证
 
 ## 许可证
 
