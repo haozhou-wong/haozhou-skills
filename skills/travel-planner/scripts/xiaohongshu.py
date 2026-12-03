@@ -233,6 +233,8 @@ class Service:
             raise ApiError(error.get("details") or error.get("error") or f"HTTP {e.code}") from None
         except OSError as e:
             raise ApiError(f"超过 {timeout:g} 秒没有返回" if "timed out" in str(e) else str(e)) from None
+        except (ValueError, KeyError, TypeError):
+            raise ApiError("返回的内容格式不对，不是带 data 的 JSON") from None
 
     def stop(self):
         if self.proc.poll() is None:
@@ -777,6 +779,9 @@ def main(argv: list[str] | None = None) -> int:
         result = args.run(args)
     except SourceError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError, AttributeError) as e:  # 返回的 JSON 结构和预期不同
+        print(f"error: 小红书返回的内容格式不对，可能是 xiaohongshu-mcp 的接口改了（{type(e).__name__}: {e}）", file=sys.stderr)
         return 1
     # 文字二维码每行单独一行输出，方便原样照抄
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), indent=1 if "qr" in result else None))

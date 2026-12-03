@@ -520,6 +520,26 @@ class ErrorTest(XhsTestCase):
 
         self.assertEqual(len(self.requests(DETAIL)), 2)
 
+    def test_reply_without_data_counts_as_other_error(self):
+        (self.root / "no_data.json").write_text('{"success": true, "message": "ok"}')
+        self.reply(SEARCH, str(self.root / "no_data.json"))
+        self.reply(STATUS, "xiaohongshu_login_status_logged_in.json")
+
+        err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("格式不对", err)
+        self.assertIn("原因不明", err)
+        self.assertEqual((len(self.requests(SEARCH)), len(self.requests(STATUS))), (2, 1))
+
+    def test_unexpected_search_result_is_reported(self):
+        (self.root / "no_feeds.json").write_text('{"success": true, "data": {"count": 0}}')
+        self.reply(SEARCH, str(self.root / "no_feeds.json"))
+
+        err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("小红书返回的内容格式不对", err)
+        self.assert_all_stopped()
+
     def test_a_hung_request_is_stopped_and_counts_as_other_error(self):
         self.reply(SEARCH, "xiaohongshu_search_hangzhou.json", delay=60)
         self.reply(STATUS, "xiaohongshu_login_status_logged_in.json")
