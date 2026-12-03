@@ -190,7 +190,8 @@ def build(data: dict, filename: str) -> dict:
 
     detail = book.add_worksheet("明细")
     names = data.get("同行人", [])
-    detail.write_row(0, 0, [header(name) for name in DETAIL] + (["付款人"] + names if names else []), head)
+    for c, name in enumerate([header(name) for name in DETAIL] + (["付款人"] + names if names else [])):
+        detail.write_string(0, c, name, head)  # 人名原样写入，以“=”开头的也不当公式
     paid = {name: Fraction(0) for name in names}
     owed = {name: Fraction(0) for name in names}
     for r, row in enumerate(rows, 1):
@@ -224,7 +225,7 @@ def build(data: dict, filename: str) -> dict:
         split.write_row(0, 0, ["同行人", "已付（元）", "应付（元）", "差额（元）"], head)
         for i, name in enumerate(names, 1):
             column = xl_col_to_name(len(DETAIL) + i)
-            split.write(i, 0, name)
+            split.write_string(i, 0, name)
             split.write_formula(i, 1, f"=SUMIFS('明细'!D:D,'明细'!H:H,A{i + 1})", money, number(paid[name]))
             split.write_formula(i, 2, f"=SUM('明细'!{column}:{column})", money, number(owed[name]))
             split.write_formula(i, 3, f"=B{i + 1}-C{i + 1}", money, number(paid[name] - owed[name]))

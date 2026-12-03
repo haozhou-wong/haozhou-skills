@@ -183,6 +183,14 @@ class SplitTest(BillTestCase):
         self.assertEqual(detail[8][2], "纪念品：兵马俑冰箱贴")
         self.assertEqual(detail[8][7:], ["小林", 0, 0, "=D9"])
 
+    def test_names_are_written_as_text(self):
+        data = json.loads(json.dumps(XIAN, ensure_ascii=False).replace("老周", "=老周"))
+
+        book = openpyxl.load_workbook(self.generate(data), data_only=True)
+
+        self.assertEqual(rows(book["明细"])[0][9], "=老周")
+        self.assertEqual(rows(book["分摊"])[2][0], "=老周")
+
     def test_split_sheet_shows_paid_owed_and_transfers(self):
         path = self.generate(XIAN)
         book = openpyxl.load_workbook(path)
