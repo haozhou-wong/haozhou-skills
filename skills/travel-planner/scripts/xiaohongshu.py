@@ -664,7 +664,8 @@ def update_login_state(session: str, **fields):
 def end_login(state: dict):
     if state.get("png"):
         pathlib.Path(state["png"]).unlink(missing_ok=True)
-    login_files()[0].unlink(missing_ok=True)
+    if login_state().get("session") == state.get("session"):  # 已被新的 login 取代时不动它的状态
+        login_files()[0].unlink(missing_ok=True)
 
 
 def login(args) -> dict:

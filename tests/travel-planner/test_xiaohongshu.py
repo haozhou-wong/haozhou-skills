@@ -4,6 +4,7 @@
 """
 
 import base64
+import fcntl
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.request
@@ -314,6 +316,14 @@ class ServiceTest(XhsTestCase):
 
         self.assertIn(leftover["pid"], [e["pid"] for e in self.events("exit")])
         self.assert_all_stopped()
+
+
+def has_open(pid, path):
+    """进程 pid 打开了文件 path，看 Linux 的 /proc。"""
+    try:
+        return any(os.path.realpath(fd) == str(path) for fd in pathlib.Path(f"/proc/{pid}/fd").iterdir())
+    except FileNotFoundError:
+        return False
 
 
 def walk(value):
@@ -718,6 +728,30 @@ class LoginTest(XhsTestCase):
         self.assertTrue(second.exists())
         first_service, second_service = self.events("start")
         self.assertIn(first_service["pid"], [e["pid"] for e in self.events("exit")])
+
+    def test_login_check_leaves_a_newer_login_alone(self):
+        self.configure(scan_after=0.5)
+        self.run_ok("login")
+        self.wait_for(lambda: self.events("scan"))
+        self.wait_for(self.all_stopped)
+        lock = self.root / "data/travel-planner/xiaohongshu.lock"
+        newer = {}
+        with open(lock, "a+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)  # 另一个会话正占着锁
+            check = subprocess.Popen([sys.executable, xhs.__file__, "login-check"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.wait_for(lambda: has_open(check.pid, lock))  # login-check 读完了这次登录，在等锁
+            started = len(self.started)
+            thread = threading.Thread(target=lambda: newer.update(result=self.cli("login")))
+            thread.start()
+            self.wait_for(lambda: len(self.started) > started)  # 新的 login 记下了自己，起了后台进程
+        thread.join(30)
+        check.wait(30)
+
+        code, out, err = newer["result"]
+        self.assertEqual(code, 0, err)
+        self.assertIn("png", json.loads(out))
+        code, _, err = self.cli("login-check")
+        self.assertEqual(code, 0, err)
 
     def test_search_waits_until_the_login_window_ends_and_login_is_not_an_access(self):
         self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
