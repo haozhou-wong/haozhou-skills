@@ -31,6 +31,16 @@ HALF_CENT = {
 }
 
 
+# 老周付了 0.02 元、又收到 0.05 元的部分退款，都由四人均摊，每人摊的都不到 1 分
+FOUR = {
+    **XIAN,
+    "标题": "西安 3 日游 账单（四人均摊零头）",
+    "人数": 4,
+    "同行人": ["本人", "老周", "小林", "阿杰"],
+    "明细": [{**XIAN["明细"][4], "金额": 0.02}, {**XIAN["明细"][5], "金额": -0.05}],
+}
+
+
 class BillTestCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -221,7 +231,9 @@ class SplitTest(BillTestCase):
         detail = rows(openpyxl.load_workbook(self.generate(XIAN))["明细"])
 
         self.assertEqual(detail[0][7:], ["付款人", "本人", "老周", "小林"])
-        self.assertEqual(detail[1][7:], ["本人", "=D2-ROUND(D2/3,2)*2", "=ROUND(D2/3,2)", "=ROUND(D2/3,2)"])
+        self.assertEqual(
+            detail[1][7:], ["本人", "=D2-TRUNC(ROUND(D2*100,0)/3)/100*2", "=TRUNC(ROUND(D2*100,0)/3)/100", "=TRUNC(ROUND(D2*100,0)/3)/100"]
+        )
         # 小林自己买的冰箱贴只算在他头上
         self.assertEqual(detail[8][2], "纪念品：兵马俑冰箱贴")
         self.assertEqual(detail[8][7:], ["小林", 0, 0, "=D9"])
@@ -298,15 +310,24 @@ class SplitTest(BillTestCase):
 
                 self.assertEqual(out["转账"], expected)
 
-    def test_half_a_cent_rounds_up_like_excel(self):
+    def test_half_a_cent_goes_to_the_first_sharer(self):
         _, out, _, _ = self.write(HALF_CENT)
 
-        # 老周摊 10.01 的一半 5.005，小林摊 0.01 的一半 0.005，正好半分时 Excel 的 ROUND 远离 0 进位，本人摊余下的
+        # 10.01 两人均摊，老周摊 5.005 舍到 5，本人摊余下的 5.01。0.01 两人均摊，小林摊 0，本人摊 0.01
         self.assertEqual(
-            [[person["应付"], person["差额"]] for person in out["分摊"]], [[5, 5.02], [5.01, -5.01], [0.01, -0.01]]
+            [[person["应付"], person["差额"]] for person in out["分摊"]], [[5.02, 5], [5, -5], [0, 0]]
         )
-        self.assertEqual(out["转账"], ["老周 → 本人 5.01 元", "小林 → 本人 0.01 元"])
+        self.assertEqual(out["转账"], ["老周 → 本人 5.00 元"])
         self.assertEqual(out["人均"]["实际"], 3.34)
+
+    def test_shares_smaller_than_a_cent_never_turn_negative(self):
+        _, out, _, path = self.write(FOUR)
+
+        # 其余三人朝零舍到分，零头都给排最前的本人：0.02 摊成 0.02、0、0、0，退款 -0.05 摊成 -0.02、-0.01、-0.01、-0.01
+        detail = rows(openpyxl.load_workbook(path, data_only=True)["明细"])
+        self.assertEqual([detail[1][8:], detail[2][8:]], [[0.02, 0, 0, 0], [-0.02, -0.01, -0.01, -0.01]])
+        self.assertEqual([person["应付"] for person in out["分摊"]], [0, -0.01, -0.01, -0.01])
+        self.assertEqual(out["转账"], ["老周 → 本人 0.02 元", "本人 → 小林 0.01 元", "本人 → 阿杰 0.01 元"])
 
     def test_no_transfer_when_everyone_paid_their_share(self):
         data = {**XIAN, "明细": [{**row, "付款人": "本人", "分摊": ["本人"]} for row in XIAN["明细"]]}
@@ -395,7 +416,7 @@ class LibreOfficeTest(BillTestCase):
         book = xlsxwriter.Workbook(str(guard))
         book.add_worksheet().write_formula("A1", "=1+1", None, 0)  # 故意写错的计算结果
         book.close()
-        bills = [self.generate(HANGZHOU, "杭州.xlsx"), self.generate(XIAN, "西安.xlsx"), self.generate(HALF_CENT, "半分.xlsx")]
+        bills = [self.generate(data, f"{data['标题']}.xlsx") for data in (HANGZHOU, XIAN, HALF_CENT, FOUR)]
 
         *recalculated, guard_after = self.recalculate(*bills, guard)
 
@@ -501,7 +522,8 @@ class ReadTest(BillTestCase):
     def test_share_formulas_written_by_the_user_are_kept(self):
         path = self.generate(XIAN)
         # 烧烤 238 元按 50%、25%、25% 摊，用户照着均摊公式的样子写了三个公式
-        edit_detail(path, I10="=ROUND(D10/2,2)", J10="=ROUND(D10/4,2)", K10="=ROUND(D10/4,2)")
+        half, quarter = "=TRUNC(ROUND(D10*100,0)/2)/100", "=TRUNC(ROUND(D10*100,0)/4)/100"
+        edit_detail(path, I10=half, J10=quarter, K10=quarter)
 
         self.assertEqual(self.read(path)["明细"][8]["分摊"], {"本人": 119, "老周": 59.5, "小林": 59.5})
 

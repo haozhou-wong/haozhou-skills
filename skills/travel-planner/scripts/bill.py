@@ -151,15 +151,19 @@ def whole_cents(value) -> bool:
 
 
 def equal_formulas(r: int, k: int) -> tuple[str, str]:
-    """第 r 行由 k 人均摊时 write 写的公式：第一人的和其他人的。其他人摊的保留到分，零头算在第一人头上。"""
+    """第 r 行由 k 人均摊时 write 写的公式：第一人的和其他人的。
+
+    其他人摊的朝零舍到分，零头都算在第一人头上，第一人和金额同号。先换成整数分再除，免得浮点误差把 0.01 舍成 0。
+    """
     if k == 1:
         return f"=D{r}", f"=D{r}"
-    return f"=D{r}-ROUND(D{r}/{k},2)*{k - 1}", f"=ROUND(D{r}/{k},2)"
+    other = f"TRUNC(ROUND(D{r}*100,0)/{k})/100"
+    return f"=D{r}-{other}*{k - 1}", f"={other}"
 
 
 def split_evenly(amount: Fraction, k: int) -> tuple[Fraction, Fraction]:
     """k 人均摊时第一人和其他人各摊多少，和 equal_formulas 的公式一致。"""
-    other = cents(amount / k)
+    other = Fraction(int(amount * 100 / k), 100)  # int 朝零取整，同 TRUNC
     return amount - other * (k - 1), other
 
 
@@ -180,7 +184,7 @@ def equal_split(cell, r: int) -> int | None:
     """单元格是 write 在第 r 行写的均摊公式时，返回是几人均摊，否则为 None。"""
     if not isinstance(cell, str):
         return None
-    match = re.search(r"/(\d+),2\)", cell)
+    match = re.search(r"/(\d+)\)/100", cell)
     k = int(match[1]) if match else 1
     return k if cell in equal_formulas(r, k) else None
 
@@ -432,8 +436,8 @@ FORMAT = """\
 - 明细：一笔一行，表里按这个顺序排。日期写使用日 MM-DD，类别是 6 类之一，金额的单位是元，
   最多两位小数，部分退款记负数，时间写付款时间 YYYY-MM-DD HH:MM。时间和备注可以省略，其余必填。
 - 和同伴 AA、要分摊表时：加“同行人”，列出全部同行人，用户写“本人”，个数等于人数。
-  每笔加“付款人”。省略“分摊”时全员均摊。只由其中几人均摊的写名单，例如 ["小林"]。均摊时每人
-  摊的保留到分，零头算在同行人里排在最前的那位分摊人头上。
+  每笔加“付款人”。省略“分摊”时全员均摊。只由其中几人均摊的写名单，例如 ["小林"]。均摊时其他人
+  摊的朝零舍到分，零头都算在同行人里排在最前的那位分摊人头上。
   不均摊的写每人摊多少，例如 {"本人": 158, "老周": 80}，加起来等于金额。用户在 Excel 里
   改过某笔的分摊（填了金额或公式）时，read 读出的就是这种写法，公式取 Excel 存下的计算结果，
   原样交给 write 即可。
