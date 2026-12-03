@@ -197,6 +197,15 @@ class ErrorTest(FlyaiTestCase):
         self.assertIn("没有返回", err)
         self.assertTrue(self.npx.calls[0].timeout)
 
+    def test_unexpected_json_is_reported(self):
+        self.npx.add("search-train", Run('{"data":{"itemList":[]}}'))
+
+        code, out, err = self.cli(flyai, "search-train", *TRAIN)
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("flyai 输出的内容格式不对", err)
+        self.assertIn("status", err)
+
     def test_key_in_cli_output_is_masked(self):
         self.npx.add("search-train", Run(stderr="Authorization: Bearer flyai-test-key\nMCP HTTP 500: Internal Server Error\n", returncode=1))
 

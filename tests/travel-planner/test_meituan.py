@@ -131,6 +131,20 @@ class ErrorTest(MeituanTestCase):
         self.assertIn("没有返回", err)
         self.assertTrue(self.npx.calls[0].timeout)
 
+    def test_unexpected_json_is_reported(self):
+        cases = {
+            "标准输出": Run("[]"),
+            "标准错误": Run(stderr='{"status":"error","error":{"code":"E_API_ERROR"}}', returncode=1),
+        }
+        for name, reply in cases.items():
+            with self.subTest(name):
+                self.npx.add("query", reply)
+
+                code, out, err = self.cli(meituan, "query", CHECK, "--city", "杭州")
+
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("美团输出的内容格式不对", err)
+
     def test_token_in_cli_output_is_masked(self):
         self.npx.add("query", Run(stderr='{"status":"error","error":{"code":"E_API_ERROR","message":"bad token meituan-test-token"}}', returncode=1))
 

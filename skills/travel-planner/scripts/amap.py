@@ -146,6 +146,9 @@ def main(argv: list[str] | None = None) -> int:
     except (SourceError, config.MissingKey) as e:
         print(f"error: {config.mask(str(e))}", file=sys.stderr)
         return 1
+    except (KeyError, TypeError, AttributeError) as e:  # 返回的 JSON 结构和预期不同
+        print(f"error: 高德返回的内容格式不对，可能是接口改了（{type(e).__name__}: {config.mask(str(e))}）", file=sys.stderr)
+        return 1
     print(config.mask(json.dumps(result, ensure_ascii=False, separators=(",", ":"))))
     return 0
 

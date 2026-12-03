@@ -143,6 +143,11 @@ class ErrorTest(QweatherTestCase):
         self.assert_fails_with("网络错误")
         self.assertEqual(len(self.net.requests), 2)
 
+    def test_unexpected_json_is_reported(self):
+        self.net.add(f"{API}/weather/v1/daily/", b'{"code":"200"}')
+
+        self.assert_fails_with("和风返回的内容格式不对", "days")
+
     def test_key_in_an_error_message_is_masked(self):
         self.net.add(f"{API}/weather/v1/daily/", *[urllib.error.URLError("X-QW-Api-Key: qweather-test-key")] * 2)
 

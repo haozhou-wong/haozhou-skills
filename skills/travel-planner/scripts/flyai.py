@@ -110,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     except SourceError as e:
         print(f"error: {config.mask(str(e))}", file=sys.stderr)
         return 1
+    except (KeyError, TypeError, AttributeError) as e:  # 返回的 JSON 结构和预期不同
+        print(f"error: flyai 输出的内容格式不对，可能是接口改了（{type(e).__name__}: {config.mask(str(e))}）", file=sys.stderr)
+        return 1
     print(config.mask(json.dumps(result, ensure_ascii=False, separators=(",", ":"))))
     if not config.key("FLYAI_API_KEY"):
         print(f"note: flyai 以体验模式运行，部分结果受限，火车价格打码（如 7x）。{config.MissingKey('FLYAI_API_KEY')}", file=sys.stderr)

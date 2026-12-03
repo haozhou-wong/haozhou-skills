@@ -203,6 +203,14 @@ class ErrorTest(AmapTestCase):
         self.assertIn("网络错误", err)
         self.assertEqual(len(self.net.requests), 2)
 
+    def test_unexpected_json_is_reported(self):
+        self.net.add(f"{API}/v5/place/text", b"[]")
+
+        code, out, err = self.cli(amap, "poi", "知味观")
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("高德返回的内容格式不对", err)
+
     def test_key_in_an_error_message_is_masked(self):
         self.net.add(f"{API}/v5/place/text", *[urllib.error.URLError(f"{API}/v5/place/text?key=amap-test-key")] * 2)
 
