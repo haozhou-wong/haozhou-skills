@@ -361,7 +361,10 @@ def date_of(ms: int) -> str:
 def search(args) -> dict:
     body = {"keyword": args.keyword, "filters": {"sort_by": args.sort_by, "publish_time": args.publish_time}}
     data = read(SEARCH, body)
-    for feed in data["feeds"]:
+    feeds = data["feeds"]
+    if not (isinstance(feeds, list) and all(isinstance(feed.get("id"), str) and isinstance(feed.get("xsecToken"), str) for feed in feeds)):
+        raise SourceError("小红书返回的内容格式不对，笔记没有 id 或 xsecToken，可能是 xiaohongshu-mcp 的接口改了")
+    for feed in feeds:
         feed["noteCard"].pop("cover", None)
         strip(feed["noteCard"], "user")
     return data
@@ -370,6 +373,8 @@ def search(args) -> dict:
 def detail(args) -> dict:
     data = read("/api/v1/feeds/detail", {"feed_id": args.feed_id, "xsec_token": args.xsec_token})["data"]
     note = data["note"]
+    if not isinstance(note.get("desc"), str):
+        raise SourceError("小红书返回的内容格式不对，笔记没有正文 desc，可能是 xiaohongshu-mcp 的接口改了")
     note.pop("imageList", None)
     strip(note, "user")
     note["time"] = date_of(note["time"])
