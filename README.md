@@ -148,6 +148,8 @@ travel-planner 用到下面这些 key：
 | `AMAP_API_KEY` | 高德：查地点、营业时间、评分和路线用时 | 在[高德开放平台](https://lbs.amap.com/)注册，先在控制台的“账号权限”里完成个人开发者认证（未认证的账号不能新建 key），再[创建应用并添加“Web 服务”类型的 key](https://lbs.amap.com/api/webservice/create-project-and-key) |
 | `QWEATHER_API_KEY` | 和风天气：查逐日、逐时预报和气象预警 | 在[和风控制台](https://console.qweather.com/project)创建项目，凭据选 API KEY |
 | `QWEATHER_API_HOST` | 和风天气的专属 API Host | 在[和风控制台的设置页](https://console.qweather.com/setting)查看，只写域名，不带 `https://`。新账号必须用它，用公共域名会返回 HTTP 403 |
+| `FLYAI_API_KEY` | flyai（飞猪）：查火车、航班、酒店价格和景点门票 | 在[飞猪 AI 开放平台的控制台](https://open.fly.ai/console)登录后获取，按使用条款需年满 18 岁并实名。可以不配，不配时以体验模式运行，部分结果受限，火车票价打码 |
+| `MEITUAN_HT_TOKEN` | 美团酒旅：给行程思路、回答拿不准的问题、核对餐厅和景点的信息 | 先在[美团技术服务合作中心](https://developer.meituan.com/)入驻个人开发者（要求年满 18 岁的中国大陆公民，在线提交身份证明），再到 [Token 管理页](https://developer.meituan.com/zh/v2/dev/token)创建 Token |
 
 key 写在 `~/.config/travel-planner/.env`。脚本每次调用都会读这个文件，改完不用重启 agent，从终端、桌面版或 IDE 插件启动的 agent 都能读到。先建好目录和文件，并设为只有自己可以访问：
 
