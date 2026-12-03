@@ -8,7 +8,7 @@
 
 ## 1. 读资料
 
-读旅行资料 `~/.config/travel-planner/profile.md` 全文。它不存在时，先读 `references/profile.md` 和 `assets/examples/profile.md`，按首次询问建好旅行资料，再做第 2 步。
+读旅行资料全文。它不存在时，先读 `references/profile.md` 和 `assets/examples/profile.md`，按首次询问建好旅行资料，再做第 2 步。
 
 本阶段还要读的文件：
 

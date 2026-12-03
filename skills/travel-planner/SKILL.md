@@ -15,7 +15,7 @@ compatibility: >-
 本 skill 覆盖国内旅行的三个阶段：出发前的规划，旅途中的行程中调整，旅行回来后的行后复盘。每次旅行在当前目录建一个文件夹，例如 `2026-12-19-杭州/`，里面放这次的旅行档案、行后复盘生成的 Excel 账单和用户提供的 `账单原件/`。目的地不在国内时，告诉用户第一版只支持国内旅行。
 
 - 旅行档案：文件夹里的 `2026-12-19-杭州-旅行档案.md` 这类文件，记一次旅行的出行需求、每日行程、预算、修改记录和行后复盘，从规划一直写到行后复盘。第一次写或改旅行档案前读 `references/dossier.md`，写第一版前再读 `assets/examples/dossier.md`。
-- 旅行资料：`~/.config/travel-planner/profile.md`，记用户跨多次旅行不变的个人偏好和复盘经验，每次规划时读全文。它不存在或要往里写时读 `references/profile.md`，首次询问前再读 `assets/examples/profile.md`。
+- 旅行资料：`~/.config/travel-planner/profile.md`（设置了 `XDG_CONFIG_HOME` 时为 `$XDG_CONFIG_HOME/travel-planner/profile.md`），记用户跨多次旅行不变的个人偏好和复盘经验，每次规划时读全文。它不存在或要往里写时读 `references/profile.md`，首次询问前再读 `assets/examples/profile.md`。
 
 ## 运行脚本
 
