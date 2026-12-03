@@ -4,12 +4,12 @@
 """
 
 import base64
-import fcntl
 import hashlib
 import io
 import json
 import os
 import pathlib
+import platform
 import stat
 import struct
 import subprocess
@@ -72,6 +72,9 @@ def recording(started):
     return Popen
 
 
+@unittest.skipUnless(
+    (sys.platform, platform.machine()) == ("linux", "x86_64"), "假的 xiaohongshu-mcp 装成 x64 Linux 版、靠 shebang 运行，只在 x64 Linux 上测"
+)
 class XhsTestCase(unittest.TestCase):
     """配置目录、数据目录和 TMPDIR 换成临时目录，装好假的 xiaohongshu-mcp，替换时钟。
 
@@ -753,6 +756,8 @@ class LoginTest(XhsTestCase):
         self.run_ok("login")
         self.wait_for(lambda: self.events("scan"))
         self.wait_for(self.all_stopped)
+        import fcntl  # Windows 没有，测试类只在 Linux 上运行
+
         lock = self.root / "data/travel-planner/xiaohongshu.lock"
         newer = {}
         with open(lock, "a+") as held:
