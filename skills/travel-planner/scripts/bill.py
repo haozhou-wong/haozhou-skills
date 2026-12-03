@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import io
 import json
 import math
@@ -68,8 +69,8 @@ def validate(data) -> list[str]:
     if not isinstance(data, dict):
         return ["应为一个 JSON 对象"]
     problems = [f"缺少 {key}" for key in TOP if key not in data]
-    problems += [f"多出了 {key}" for key in data if key not in TOP + ["原因", "同行人"]]
-    problems += [f"{key}应为文字" for key in ("标题", "出行日期", "生成日期") if key in data and not isinstance(data[key], str)]
+    problems += [f"多出了 {key}" for key in data if key not in TOP + ["原因", "同行人", "指纹"]]
+    problems += [f"{key}应为文字" for key in ("标题", "出行日期", "生成日期", "指纹") if key in data and not isinstance(data[key], str)]
     shapes = {"预算": dict, "原因": dict, "明细": list, "同行人": list}
     wrong = [f"{key}应为 JSON {'对象' if kind is dict else '数组'}" for key, kind in shapes.items() if not isinstance(data.get(key, kind()), kind)]
     if wrong:
@@ -195,6 +196,10 @@ def write(args) -> dict:
     problems = validate(data)
     if problems:
         raise BillError("明细的格式不对，见 write --help：\n" + "\n".join(problems))
+    if path.exists() and "指纹" not in data:
+        raise BillError("替换现有账单时，输入里要带上 read 输出的“指纹”。先 read，合并新的几笔后再 write --overwrite")
+    if path.exists() and data["指纹"] != fingerprint(path.read_bytes()):
+        raise BillError("账单在 read 之后又改过（例如用户在 Excel 里又存了一次），没有替换。先重新 read，合并新的几笔后再 write --overwrite")
     # 先写到同一文件夹的临时文件再替换，生成失败时原有的账单不受影响
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", suffix=".xlsx", delete=False) as tmp:
         pass
@@ -205,6 +210,10 @@ def write(args) -> dict:
         if os.path.exists(tmp.name):
             os.remove(tmp.name)
     return {"账单": args.path, **report(data)}
+
+
+def fingerprint(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
 
 
 def tally(data: dict) -> tuple[dict, dict, dict, dict]:
@@ -393,6 +402,7 @@ def read(args) -> dict:
                         owe[name] = saved_shares[name]
                 row["分摊"] = owe
         data["明细"].append(row)
+    data["指纹"] = fingerprint(content)
     return data
 
 
@@ -425,6 +435,8 @@ FORMAT = """\
   不均摊的写每人摊多少，例如 {"本人": 158, "老周": 80}，加起来等于金额。用户在 Excel 里
   改过某笔的分摊（填了金额或公式）时，read 读出的就是这种写法，公式取 Excel 存下的计算结果，
   原样交给 write 即可。
+- 指纹：read 输出的账单文件的 SHA-256，原样留着交给 write。替换现有账单（--overwrite）时必须有。
+  账单在 read 之后又被改过（例如用户在 Excel 里又存了一次）时，write 拒绝替换，这时先重新 read。
 
 read 的输出省略空的字段。write 输出各类别的预算、实际和差额，合计和人均，AA 时还有每人的已付、
 应付、差额和转账方案。转账方案是每位同伴和本人结算：差额为负的付给本人，为正的由本人付给他。"""
@@ -437,7 +449,7 @@ def build_parser() -> argparse.ArgumentParser:
         "write", help="从标准输入读明细，生成账单", epilog=FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     command.add_argument("path", help="账单的路径，例如 2026-12-19-杭州/2026-12-19-杭州-账单.xlsx")
-    command.add_argument("--overwrite", action="store_true", help="账单已存在时替换它。替换前先用 read 读出用户的修改")
+    command.add_argument("--overwrite", action="store_true", help="账单已存在时替换它。输入里要有 read 输出的指纹，账单在 read 之后改过时拒绝替换")
     command.set_defaults(run=write)
 
     command = commands.add_parser(

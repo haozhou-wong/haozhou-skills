@@ -1,6 +1,7 @@
 """bill.py：按明细生成 Excel 账单，读出现有账单的明细。"""
 
 import datetime
+import hashlib
 import io
 import json
 import pathlib
@@ -122,11 +123,34 @@ class WriteTest(BillTestCase):
         self.assertIn("--overwrite", err)
         self.assertEqual(path.read_bytes(), before)
 
-        code, _, err, _ = self.write(changed, "--overwrite")
+        code, _, err, _ = self.write({**changed, "指纹": fingerprint(path)}, "--overwrite")
 
         self.assertEqual((code, err), (0, ""))
         self.assertIn("12-25 生成", openpyxl.load_workbook(path)["汇总"]["A2"].value)
         self.assertEqual([p.name for p in self.folder.iterdir()], ["账单.xlsx"])
+
+    def test_overwrite_needs_the_fingerprint_from_read(self):
+        path = self.generate(HANGZHOU)
+        before = path.read_bytes()
+
+        code, out, err, _ = self.write(HANGZHOU, "--overwrite")
+
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("指纹", err)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_overwrite_refuses_a_bill_saved_again_after_read(self):
+        path = self.generate(HANGZHOU)
+        code, out, _ = run_cli(bill, "read", str(path))
+        data = json.loads(out)
+        edit_detail(path, D19=400)  # agent 读完之后，用户又在 Excel 里改了一笔并存盘
+        edited = path.read_bytes()
+
+        code, out, err, _ = self.write({**data, "生成日期": "12-25"}, "--overwrite")
+
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("重新 read", err)
+        self.assertEqual(path.read_bytes(), edited)
 
 
 class InvalidInputTest(BillTestCase):
@@ -174,6 +198,7 @@ class InvalidInputTest(BillTestCase):
             "明细不是列表": ({**HANGZHOU, "明细": HANGZHOU["明细"][0]}, "明细"),
             "原因不是文字": ({**HANGZHOU, "原因": {"餐饮": 210}}, "原因"),
             "标题不是文字": ({**HANGZHOU, "标题": 3}, "标题"),
+            "指纹不是文字": ({**HANGZHOU, "指纹": 3}, "指纹"),
             "同行人里没有本人": (json.loads(json.dumps(XIAN, ensure_ascii=False).replace("本人", "阿杰")), "同行人", "本人"),
         }
         for name, (data, *fragments) in cases.items():
@@ -269,7 +294,7 @@ class SplitTest(BillTestCase):
             with self.subTest(name):
                 data = {**XIAN, "明细": [{**XIAN["明细"][0], "金额": amount}]}
 
-                _, out, _, _ = self.write(data, "--overwrite")
+                _, out, _, _ = self.write(data, name=f"{name}.xlsx")
 
                 self.assertEqual(out["转账"], expected)
 
@@ -291,6 +316,11 @@ class SplitTest(BillTestCase):
         self.assertEqual(out["转账"], ["无需转账"])
         values = rows(openpyxl.load_workbook(path, data_only=True)["分摊"])
         self.assertEqual(transfers(values), [["老周 无需转账", 0], ["小林 无需转账", 0]])
+
+
+def fingerprint(path):
+    """账单文件的 SHA-256，read 输出的“指纹”。"""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def edit_detail(path, **cells):
@@ -414,7 +444,9 @@ class ReadTest(BillTestCase):
         uneven["明细"][8]["分摊"] = {"本人": 158, "老周": 80}  # 烧烤
         for data in (HANGZHOU, XIAN, uneven):
             with self.subTest(data["标题"]):
-                self.assertEqual(self.read(self.generate(data, f"{data['标题']}.xlsx")), data)
+                path = self.generate(data, f"{data['标题']}.xlsx")
+
+                self.assertEqual(self.read(path), {**data, "指纹": fingerprint(path)})
 
     def test_keeps_cells_edited_by_the_user(self):
         path = self.generate(HANGZHOU)
