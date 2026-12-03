@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import pathlib
 import re
@@ -70,6 +71,11 @@ def validate(data) -> list[str]:
         return ["应为一个 JSON 对象"]
     problems = [f"缺少 {key}" for key in TOP if key not in data]
     problems += [f"多出了 {key}" for key in data if key not in TOP + ["原因", "同行人"]]
+    problems += [f"{key}应为文字" for key in ("标题", "出行日期", "整理日期") if key in data and not isinstance(data[key], str)]
+    shapes = {"预算": dict, "原因": dict, "明细": list, "同行人": list}
+    wrong = [f"{key}应为 JSON {'对象' if kind is dict else '数组'}" for key, kind in shapes.items() if not isinstance(data.get(key, kind()), kind)]
+    if wrong:
+        return problems + wrong
     people = data.get("人数")
     if not (isinstance(people, int) and not isinstance(people, bool) and people > 0):
         problems.append(f"人数应为正整数，现在是 {json.dumps(people, ensure_ascii=False)}")
@@ -81,9 +87,12 @@ def validate(data) -> list[str]:
             f"预算要写 6 个类别（{'、'.join(CATEGORIES)}）的金额，没有预算的写 0。"
             f"缺少或不是数字：{'、'.join(missing) or '无'}，多出：{'、'.join(extra) or '无'}"
         )
-    if set(data.get("原因", {})) - set(CATEGORIES):
-        problems.append(f"原因的类别应为 {'、'.join(CATEGORIES)} 之一")
+    reasons = data.get("原因", {})
+    if set(reasons) - set(CATEGORIES) or not all(isinstance(text, str) for text in reasons.values()):
+        problems.append(f"原因的类别应为 {'、'.join(CATEGORIES)} 之一，原因应为文字")
     names = data.get("同行人", [])
+    if not (all(isinstance(name, str) and name for name in names) and len(set(names)) == len(names)):
+        return problems + [f"同行人应为不重复的名字，现在是 {json.dumps(names, ensure_ascii=False)}"]
     if names and people != len(names):
         problems.append(f"人数是 {people}，同行人有 {len(names)} 个，分摊时两者应相等")
     keys = DETAIL + (["付款人", "分摊"] if names else [])
@@ -97,19 +106,26 @@ def validate(data) -> list[str]:
         if extra:
             hint = "，不分摊时没有付款人和分摊，分摊时要写同行人" if {"付款人", "分摊"} & set(extra) else ""
             problems.append(f"{where}：多出了 {'、'.join(extra)}{hint}")
+        texts = [key for key in row if key in keys and key not in ("金额", "分摊") and not isinstance(row[key], str)]
+        if texts:
+            problems.append(f"{where}：{'、'.join(texts)}应为文字")
         if "类别" in row and row["类别"] not in CATEGORIES:
             problems.append(f"{where}：类别“{row['类别']}”应为 {'、'.join(CATEGORIES)} 之一")
         if "金额" in row and not is_amount(row["金额"]):
             problems.append(f"{where}：金额应为数字，现在是 {json.dumps(row['金额'], ensure_ascii=False)}")
         if names and "付款人" in row and row["付款人"] not in names:
             problems.append(f"{where}：付款人“{row['付款人']}”不在同行人里")
-        if names and "分摊" in row and not (row["分摊"] and set(row["分摊"]) <= set(names)):
-            problems.append(f"{where}：分摊应为同行人里的几人，现在是 {'、'.join(row['分摊']) or '空'}")
+        shares = row.get("分摊")
+        if names and "分摊" in row and not (
+            isinstance(shares, list) and shares and all(isinstance(name, str) for name in shares)
+            and set(shares) <= set(names) and len(set(shares)) == len(shares)
+        ):
+            problems.append(f"{where}：分摊应为同行人里不重复的几人，现在是 {json.dumps(shares, ensure_ascii=False)}")
     return problems
 
 
 def is_amount(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def write(args) -> dict:
