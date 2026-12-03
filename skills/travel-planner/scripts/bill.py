@@ -1,0 +1,343 @@
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["XlsxWriter>=3.0", "openpyxl>=3.1"]
+# ///
+"""行后复盘的 Excel 账单：按明细生成账单，读出现有账单的明细。用法见 --help。"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import zipfile
+from fractions import Fraction
+
+import openpyxl
+import xlsxwriter
+from openpyxl.utils.exceptions import InvalidFileException
+from xlsxwriter.utility import xl_col_to_name
+
+CATEGORIES = ["大交通", "市内交通", "住宿", "餐饮", "门票", "其他"]
+INFO = re.compile(r"出行日期 (.+)，(\d+) 人，(.+) 整理。")  # 汇总表第 2 行
+TOP = ["标题", "出行日期", "人数", "整理日期", "预算", "明细"]  # 交换格式里必填的键
+DETAIL = ["日期", "类别", "项目", "金额", "时间", "来源", "备注"]  # 明细的字段，表头里金额写作“金额（元）”
+REQUIRED = ["日期", "类别", "项目", "金额", "来源"]
+FIRST = 5  # 汇总表里第一个类别所在的行，从 1 数起
+
+
+class BillError(Exception):
+    pass
+
+
+def header(name: str) -> str:
+    return "金额（元）" if name == "金额" else name
+
+
+def number(value: Fraction) -> int | float:
+    """写进单元格的计算结果，不舍入，和 Excel 重算的结果一致。"""
+    return int(value) if value.denominator == 1 else float(value)
+
+
+def yuan(value: Fraction) -> int | float:
+    """输出给 agent 的金额，保留到分。"""
+    return number(Fraction(round(value, 2)))
+
+
+def settle(balance: dict[str, Fraction]) -> list[str]:
+    """按每人的差额（已付减应付）给出转账方案：欠得最多的先还给垫付最多的。"""
+    debtors = sorted(([name, -value] for name, value in balance.items() if value < 0), key=lambda item: -item[1])
+    creditors = sorted(([name, value] for name, value in balance.items() if value > 0), key=lambda item: -item[1])
+    lines = []
+    while debtors and creditors:
+        amount = min(debtors[0][1], creditors[0][1])
+        if round(amount, 2) > 0:
+            lines.append(f"{debtors[0][0]} → {creditors[0][0]} {float(amount):,.2f} 元")
+        for side in (debtors, creditors):
+            side[0][1] -= amount
+            if side[0][1] == 0:
+                side.pop(0)
+    return lines
+
+
+def validate(data) -> list[str]:
+    """检查 write 的输入，返回发现的问题。"""
+    if not isinstance(data, dict):
+        return ["应为一个 JSON 对象"]
+    problems = [f"缺少 {key}" for key in TOP if key not in data]
+    problems += [f"多出了 {key}" for key in data if key not in TOP + ["原因", "同行人"]]
+    people = data.get("人数")
+    if not (isinstance(people, int) and not isinstance(people, bool) and people > 0):
+        problems.append(f"人数应为正整数，现在是 {json.dumps(people, ensure_ascii=False)}")
+    budget = data.get("预算", {})
+    missing = [cat for cat in CATEGORIES if not is_amount(budget.get(cat))]
+    extra = [cat for cat in budget if cat not in CATEGORIES]
+    if missing or extra:
+        problems.append(
+            f"预算要写 6 个类别（{'、'.join(CATEGORIES)}）的金额，没有预算的写 0。"
+            f"缺少或不是数字：{'、'.join(missing) or '无'}，多出：{'、'.join(extra) or '无'}"
+        )
+    if set(data.get("原因", {})) - set(CATEGORIES):
+        problems.append(f"原因的类别应为 {'、'.join(CATEGORIES)} 之一")
+    names = data.get("同行人", [])
+    if names and people != len(names):
+        problems.append(f"人数是 {people}，同行人有 {len(names)} 个，分摊时两者应相等")
+    keys = DETAIL + (["付款人", "分摊"] if names else [])
+    for n, row in enumerate(data.get("明细", []), 1):
+        where = f"明细第 {n} 笔"
+        if not isinstance(row, dict):
+            problems.append(f"{where}：应为一个 JSON 对象")
+            continue
+        problems += [f"{where}：缺少{key}" for key in REQUIRED + (["付款人"] if names else []) if key not in row]
+        extra = [key for key in row if key not in keys]
+        if extra:
+            hint = "，不分摊时没有付款人和分摊，分摊时要写同行人" if {"付款人", "分摊"} & set(extra) else ""
+            problems.append(f"{where}：多出了 {'、'.join(extra)}{hint}")
+        if "类别" in row and row["类别"] not in CATEGORIES:
+            problems.append(f"{where}：类别“{row['类别']}”应为 {'、'.join(CATEGORIES)} 之一")
+        if "金额" in row and not is_amount(row["金额"]):
+            problems.append(f"{where}：金额应为数字，现在是 {json.dumps(row['金额'], ensure_ascii=False)}")
+        if names and "付款人" in row and row["付款人"] not in names:
+            problems.append(f"{where}：付款人“{row['付款人']}”不在同行人里")
+        if names and "分摊" in row and not (row["分摊"] and set(row["分摊"]) <= set(names)):
+            problems.append(f"{where}：分摊应为同行人里的几人，现在是 {'、'.join(row['分摊']) or '空'}")
+    return problems
+
+
+def is_amount(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def write(args) -> dict:
+    path = pathlib.Path(args.path)
+    if path.exists() and not args.overwrite:
+        raise BillError(f"账单已存在：{path}。先用 read 读出明细（里面有用户在 Excel 里的修改），合并新的几笔后加 --overwrite 重新生成")
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+    except ValueError as e:
+        raise BillError(f"标准输入不是 UTF-8 的 JSON：{e}") from None
+    problems = validate(data)
+    if problems:
+        raise BillError("明细的格式不对，见 write --help：\n" + "\n".join(problems))
+    # 先写到同一文件夹的临时文件再替换，生成失败时原有的账单不受影响
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", suffix=".xlsx", delete=False) as tmp:
+        pass
+    try:
+        result = build(data, tmp.name)
+        os.replace(tmp.name, path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.remove(tmp.name)
+    return {"账单": args.path, **result}
+
+
+def build(data: dict, filename: str) -> dict:
+    """生成账单，返回给 agent 的汇总数。"""
+    rows = data["明细"]
+    people = data["人数"]
+    budget = {cat: Fraction(str(data["预算"][cat])) for cat in CATEGORIES}
+    actual = {cat: sum((Fraction(str(row["金额"])) for row in rows if row["类别"] == cat), Fraction(0)) for cat in CATEGORIES}
+
+    book = xlsxwriter.Workbook(filename)
+    bold = book.add_format({"bold": True})
+    head = book.add_format({"bold": True, "bg_color": "#DDEBF7"})
+    money = book.add_format({"num_format": "#,##0.00"})
+    money_bold = book.add_format({"num_format": "#,##0.00", "bold": True})
+
+    summary = book.add_worksheet("汇总")
+    summary.write_string(0, 0, data["标题"], book.add_format({"bold": True, "font_size": 14}))
+    summary.write_string(1, 0, f"出行日期 {data['出行日期']}，{people} 人，{data['整理日期']} 整理。")
+    summary.write_row(3, 0, ["类别", "预算（元）", "实际（元）", "差额（元）", "原因"], head)
+    for i, cat in enumerate(CATEGORIES):
+        r = FIRST + i
+        summary.write(r - 1, 0, cat)
+        summary.write_number(r - 1, 1, number(budget[cat]), money)
+        summary.write_formula(r - 1, 2, f"=SUMIFS('明细'!D:D,'明细'!B:B,A{r})", money, number(actual[cat]))
+        summary.write_formula(r - 1, 3, f"=C{r}-B{r}", money, number(actual[cat] - budget[cat]))
+        if data.get("原因", {}).get(cat):
+            summary.write_string(r - 1, 4, data["原因"][cat])
+    total = FIRST + len(CATEGORIES)
+    budget_total, actual_total = sum(budget.values()), sum(actual.values())
+    summary.write(total - 1, 0, "合计", bold)
+    for col, value in zip("BCD", (budget_total, actual_total, actual_total - budget_total)):
+        summary.write_formula(f"{col}{total}", f"=SUM({col}{FIRST}:{col}{total - 1})", money_bold, number(value))
+    summary.write(total, 0, "人均")
+    for col, value in zip("BC", (budget_total, actual_total)):
+        summary.write_formula(f"{col}{total + 1}", f"={col}{total}/{people}", money, number(value / people))
+    summary.set_column("A:A", 10)
+    summary.set_column("B:D", 12)
+    summary.set_column("E:E", 40)
+
+    detail = book.add_worksheet("明细")
+    names = data.get("同行人", [])
+    detail.write_row(0, 0, [header(name) for name in DETAIL] + (["付款人"] + names if names else []), head)
+    paid = {name: Fraction(0) for name in names}
+    owed = {name: Fraction(0) for name in names}
+    for r, row in enumerate(rows, 1):
+        detail.write_number(r, DETAIL.index("金额"), row["金额"], money)
+        for c, name in enumerate(DETAIL):
+            if name != "金额" and row.get(name, "") != "":
+                detail.write_string(r, c, row[name])  # 文字原样写入，以“=”开头的也不当公式
+        if not names:
+            continue
+        amount = Fraction(str(row["金额"]))
+        sharers = row.get("分摊", names)
+        paid[row["付款人"]] += amount
+        detail.write_string(r, len(DETAIL), row["付款人"])
+        for c, name in enumerate(names, len(DETAIL) + 1):
+            if name in sharers:
+                owed[name] += amount / len(sharers)
+                share = f"=D{r + 1}" if len(sharers) == 1 else f"=D{r + 1}/{len(sharers)}"
+                detail.write_formula(r, c, share, money, number(amount / len(sharers)))
+            else:
+                detail.write_number(r, c, 0, money)
+    detail.freeze_panes(1, 0)
+    detail.set_column("A:B", 9)
+    detail.set_column("C:C", 40)
+    detail.set_column("D:D", 11)
+    detail.set_column("E:F", 18)
+    detail.set_column("G:G", 30)
+
+    result = {}
+    if names:
+        split = book.add_worksheet("分摊")
+        split.write_row(0, 0, ["同行人", "已付（元）", "应付（元）", "差额（元）"], head)
+        for i, name in enumerate(names, 1):
+            column = xl_col_to_name(len(DETAIL) + i)
+            split.write(i, 0, name)
+            split.write_formula(i, 1, f"=SUMIFS('明细'!D:D,'明细'!H:H,A{i + 1})", money, number(paid[name]))
+            split.write_formula(i, 2, f"=SUM('明细'!{column}:{column})", money, number(owed[name]))
+            split.write_formula(i, 3, f"=B{i + 1}-C{i + 1}", money, number(paid[name] - owed[name]))
+        transfers = settle({name: paid[name] - owed[name] for name in names}) or ["无需转账"]
+        split.write(len(names) + 2, 0, "差额为正的应收回，为负的应付出。转账方案按整理时的明细算，改了明细不会自动更新：", bold)
+        for i, line in enumerate(transfers, len(names) + 3):
+            split.write(i, 0, line)
+        split.set_column("A:A", 12)
+        split.set_column("B:D", 12)
+        result = {
+            "分摊": [
+                {"同行人": name, "已付": yuan(paid[name]), "应付": yuan(owed[name]), "差额": yuan(paid[name] - owed[name])}
+                for name in names
+            ],
+            "转账": transfers,
+        }
+    book.close()
+    return {
+        "汇总": [
+            {"类别": cat, "预算": yuan(budget[cat]), "实际": yuan(actual[cat]), "差额": yuan(actual[cat] - budget[cat])}
+            for cat in CATEGORIES
+        ],
+        "合计": {"预算": yuan(budget_total), "实际": yuan(actual_total), "差额": yuan(actual_total - budget_total)},
+        "人均": {"预算": yuan(budget_total / people), "实际": yuan(actual_total / people)},
+        **result,
+    }
+
+
+def text(value, name: str):
+    """单元格的值转成明细里的写法。用户在 Excel 里输入的日期和时间会被存成日期，转回文字。"""
+    if isinstance(value, dt.date):
+        return value.strftime("%m-%d" if name == "日期" else "%Y-%m-%d %H:%M")
+    return value
+
+
+def read(args) -> dict:
+    try:
+        book = openpyxl.load_workbook(args.path)  # 不取计算结果，公式读出来是文字
+    except (zipfile.BadZipFile, InvalidFileException) as e:
+        raise BillError(f"读不了 {args.path}，不是 xlsx 文件：{e}") from None
+    if not {"汇总", "明细"} <= set(book.sheetnames):
+        raise BillError(f"{args.path} 不是 bill.py 生成的账单，应有“汇总”和“明细”两张工作表")
+    summary, detail = book["汇总"], book["明细"]
+    match = INFO.fullmatch(str(summary["A2"].value))
+    if not match:
+        raise BillError(f"汇总表 A2 应写成“出行日期 2026-12-19 至 2026-12-21，2 人，12-22 整理。”，现在是“{summary['A2'].value}”")
+    data = {"标题": summary["A1"].value, "出行日期": match[1], "人数": int(match[2]), "整理日期": match[3]}
+    data["预算"], data["原因"] = {}, {}
+    for cells in summary.iter_rows(min_col=1, max_col=5, values_only=True):
+        if cells[0] in CATEGORIES:
+            data["预算"][cells[0]] = cells[1]
+            if cells[4]:
+                data["原因"][cells[0]] = cells[4]
+    if not data["原因"]:
+        del data["原因"]
+
+    headers = [cell.value for cell in detail[1]]
+    lost = [header(name) for name in DETAIL if header(name) not in headers]
+    if lost:
+        raise BillError(f"明细表第 1 行缺少这几列：{'、'.join(lost)}")
+    columns = [headers.index(header(name)) for name in DETAIL]
+    payer = headers.index("付款人") if "付款人" in headers else None
+    names = [name for name in headers[payer + 1 :] if name] if payer is not None else []
+    if names:
+        data["同行人"] = names
+    data["明细"] = []
+    for cells in detail.iter_rows(min_row=2, values_only=True):
+        row = {name: text(cells[c], name) for name, c in zip(DETAIL, columns) if cells[c] not in (None, "")}
+        if not row:
+            continue
+        if names:
+            row["付款人"] = cells[payer]
+            shares = cells[payer + 1 : payer + 1 + len(names)]
+            sharers = [name for name, share in zip(names, shares) if share not in (None, "", 0)]
+            if sharers and sharers != names:  # 一个人都没摊的行按全员均摊
+                row["分摊"] = sharers
+        data["明细"].append(row)
+    return data
+
+
+FORMAT = """\
+明细的交换格式：write 从标准输入读一个 JSON 对象，read 输出同样格式的对象，加上新的几笔后可以直接交给 write。
+
+{"标题": "杭州 3 日游 账单", "出行日期": "2026-12-19 至 2026-12-21", "人数": 2, "整理日期": "12-22",
+ "预算": {"大交通": 2606, "市内交通": 300, "住宿": 1414, "餐饮": 800, "门票": 260, "其他": 300},
+ "原因": {"餐饮": "楼外楼点了 4 个菜，人均 210 元"},
+ "明细": [{"日期": "12-19", "类别": "住宿", "项目": "浙江省人民大会堂宾馆，双床房含早 2 晚", "金额": 1414,
+           "时间": "2026-12-02 21:15", "来源": "支付宝账单", "备注": "入住 12-19，退房 12-21"}]}
+
+- 标题、出行日期、人数、整理日期：写进汇总表的前两行。出行日期照抄旅行档案，人数用来算人均。
+- 预算：6 个类别都要写，取自旅行档案的预算明细，没有预算的写 0。
+- 原因：各类别实际和预算差多少的原因，没有原因的类别不写。
+- 明细：一笔一行，表里按这个顺序排。日期写使用日 MM-DD，类别是 6 类之一，金额的单位是元，
+  部分退款记负数，时间写付款时间 YYYY-MM-DD HH:MM。时间和备注可以省略，其余必填。
+- 和同伴 AA、要分摊表时：加“同行人”，列出全部同行人，用户写“本人”，个数等于人数。
+  每笔加“付款人”。只由其中几人分摊的加“分摊”，例如 ["小林"]，省略时全员均摊。
+
+read 的输出省略空的字段。write 输出各类别的预算、实际和差额，合计和人均，AA 时还有每人的已付、
+应付、差额和转账方案。"""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="bill.py", description="生成和读取行后复盘的 Excel 账单。明细的格式见 write --help。")
+    commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser(
+        "write", help="从标准输入读明细，生成账单", epilog=FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    command.add_argument("path", help="账单的路径，例如 2026-12-19-杭州/2026-12-19-杭州-账单.xlsx")
+    command.add_argument("--overwrite", action="store_true", help="账单已存在时替换它。替换前先用 read 读出用户的修改")
+    command.set_defaults(run=write)
+
+    command = commands.add_parser(
+        "read", help="读出现有账单的明细，包括用户在 Excel 里的修改", description="输出格式同 write 的输入，见 write --help。"
+    )
+    command.add_argument("path", help="账单的路径")
+    command.set_defaults(run=read)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = args.run(args)
+    except (BillError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

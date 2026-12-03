@@ -1,0 +1,325 @@
+"""bill.py：按明细生成 Excel 账单，读出现有账单的明细。"""
+
+import datetime
+import io
+import json
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import openpyxl
+import xlsxwriter
+
+from harness import fixture, load_script, run_cli
+
+bill = load_script("bill")
+
+HANGZHOU = json.loads(fixture("bill_hangzhou.json"))
+XIAN = json.loads(fixture("bill_xian_aa.json"))
+
+
+class BillTestCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+
+    def write(self, data, *flags, name="账单.xlsx"):
+        """把 data 作为标准输入交给 write，返回 (退出码, 解析后的输出, 标准错误, 账单路径)。"""
+        path = self.folder / name
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(data, ensure_ascii=False).encode("utf-8")), encoding="utf-8")
+        with mock.patch("sys.stdin", stdin):
+            code, out, err = run_cli(bill, "write", *flags, str(path))
+        return code, json.loads(out) if out else None, err, path
+
+    def generate(self, data, name="账单.xlsx"):
+        """生成账单并确认成功，返回账单路径。"""
+        code, _, err, path = self.write(data, name=name)
+        self.assertEqual((code, err), (0, ""))
+        return path
+
+
+def rows(sheet):
+    return [list(row) for row in sheet.iter_rows(values_only=True)]
+
+
+class WriteTest(BillTestCase):
+    def test_detail_sheet_lists_each_payment(self):
+        book = openpyxl.load_workbook(self.generate(HANGZHOU))
+
+        self.assertEqual(book.sheetnames, ["汇总", "明细"])
+        detail = rows(book["明细"])
+        self.assertEqual(detail[0], ["日期", "类别", "项目", "金额（元）", "时间", "来源", "备注"])
+        self.assertEqual(len(detail), 1 + 22)
+        self.assertEqual(
+            detail[3],
+            ["12-19", "住宿", "浙江省人民大会堂宾馆，双床房含早 2 晚", 1414, "2026-12-02 21:15", "支付宝账单", "入住 12-19，退房 12-21"],
+        )
+        self.assertEqual(detail[1][6], None)
+
+    def test_summary_compares_budget_and_actual_by_category(self):
+        path = self.generate(HANGZHOU)
+        formulas = rows(openpyxl.load_workbook(path)["汇总"])
+        values = rows(openpyxl.load_workbook(path, data_only=True)["汇总"])
+
+        self.assertEqual(formulas[0][0], "杭州 3 日游 账单")
+        self.assertEqual(formulas[1][0], "出行日期 2026-12-19 至 2026-12-21，2 人，12-22 整理。")
+        self.assertEqual(formulas[3], ["类别", "预算（元）", "实际（元）", "差额（元）", "原因"])
+        self.assertEqual(
+            formulas[5],
+            ["市内交通", 300, "=SUMIFS('明细'!D:D,'明细'!B:B,A6)", "=C6-B6", "第 2 天上下午对调，打车路线变长"],
+        )
+        self.assertEqual(formulas[10][:4], ["合计", "=SUM(B5:B10)", "=SUM(C5:C10)", "=SUM(D5:D10)"])
+        self.assertEqual(formulas[11][:3], ["人均", "=B11/2", "=C11/2"])
+        # 写入的计算结果：按明细手算的各类别合计
+        self.assertEqual(
+            [row[:4] for row in values[4:12]],
+            [
+                ["大交通", 2606, 2606, 0],
+                ["市内交通", 300, 421, 121],
+                ["住宿", 1414, 1414, 0],
+                ["餐饮", 800, 905, 105],
+                ["门票", 260, 170, -90],
+                ["其他", 300, 120, -180],
+                ["合计", 5680, 5636, -44],
+                ["人均", 2840, 2818, None],
+            ],
+        )
+        self.assertEqual(values[6][4], None)
+
+    def test_reports_totals_for_the_reply(self):
+        code, out, _, path = self.write(HANGZHOU)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out["账单"], str(path))
+        self.assertEqual(out["汇总"][1], {"类别": "市内交通", "预算": 300, "实际": 421, "差额": 121})
+        self.assertEqual(len(out["汇总"]), 6)
+        self.assertEqual(out["合计"], {"预算": 5680, "实际": 5636, "差额": -44})
+        self.assertEqual(out["人均"], {"预算": 2840, "实际": 2818})
+        self.assertNotIn("转账", out)
+
+    def test_existing_bill_is_replaced_only_with_overwrite(self):
+        path = self.generate(HANGZHOU)
+        before = path.read_bytes()
+        changed = {**HANGZHOU, "整理日期": "12-25"}
+
+        code, out, err, _ = self.write(changed)
+
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("read", err)
+        self.assertIn("--overwrite", err)
+        self.assertEqual(path.read_bytes(), before)
+
+        code, _, err, _ = self.write(changed, "--overwrite")
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("12-25 整理", openpyxl.load_workbook(path)["汇总"]["A2"].value)
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["账单.xlsx"])
+
+
+class InvalidInputTest(BillTestCase):
+    def assert_rejected(self, data, *fragments):
+        code, out, err, path = self.write(data)
+        self.assertEqual((code, out), (1, None))
+        for fragment in fragments:
+            self.assertIn(fragment, err)
+        self.assertFalse(path.exists())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_rejects_malformed_details(self):
+        def row(index, **changes):
+            rows = [dict(r) for r in XIAN["明细"]]
+            rows[index].update(changes)
+            return {**XIAN, "明细": rows}
+
+        cases = {
+            "类别不在 6 类里": (row(0, 类别="交通"), "明细第 1 笔", "交通"),
+            "金额不是数字": (row(1, 金额="48"), "明细第 2 笔", "金额"),
+            "付款人不是同行人": (row(2, 付款人="小王"), "明细第 3 笔", "小王"),
+            "分摊里有不是同行人的": (row(3, 分摊=["本人", "小王"]), "明细第 4 笔", "小王"),
+            "字段名写错": (row(4, **{"金额（元）": 75}), "明细第 5 笔", "金额（元）"),
+            "缺少必填字段": ({**HANGZHOU, "明细": [{"日期": "12-19", "类别": "餐饮", "金额": 10}]}, "明细第 1 笔", "项目", "来源"),
+            "预算缺少类别": ({**HANGZHOU, "预算": {"大交通": 2606}}, "预算", "市内交通"),
+            "人数和同行人对不上": ({**XIAN, "人数": 2}, "人数", "同行人"),
+            "人数不是正整数": ({**HANGZHOU, "人数": "2"}, "人数"),
+            "不分摊却写了付款人": ({**HANGZHOU, "明细": [{**HANGZHOU["明细"][0], "付款人": "本人"}]}, "同行人", "付款人"),
+        }
+        for name, (data, *fragments) in cases.items():
+            with self.subTest(name):
+                self.assert_rejected(data, *fragments)
+
+    def test_rejects_text_that_is_not_json(self):
+        path = self.folder / "账单.xlsx"
+        stdin = io.TextIOWrapper(io.BytesIO("明细见上".encode("utf-8")), encoding="utf-8")
+        with mock.patch("sys.stdin", stdin):
+            code, out, err = run_cli(bill, "write", str(path))
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("JSON", err)
+        self.assertFalse(path.exists())
+
+
+class SplitTest(BillTestCase):
+    def test_detail_sheet_has_payer_and_share_columns(self):
+        detail = rows(openpyxl.load_workbook(self.generate(XIAN))["明细"])
+
+        self.assertEqual(detail[0][7:], ["付款人", "本人", "老周", "小林"])
+        self.assertEqual(detail[1][7:], ["本人", "=D2/3", "=D2/3", "=D2/3"])
+        # 小林自己买的冰箱贴只算在他头上
+        self.assertEqual(detail[8][2], "纪念品：兵马俑冰箱贴")
+        self.assertEqual(detail[8][7:], ["小林", 0, 0, "=D9"])
+
+    def test_split_sheet_shows_paid_owed_and_transfers(self):
+        path = self.generate(XIAN)
+        book = openpyxl.load_workbook(path)
+        formulas = rows(book["分摊"])
+        values = rows(openpyxl.load_workbook(path, data_only=True)["分摊"])
+
+        self.assertEqual(book.sheetnames, ["汇总", "明细", "分摊"])
+        self.assertEqual(formulas[0], ["同行人", "已付（元）", "应付（元）", "差额（元）"])
+        self.assertEqual(formulas[2], ["老周", "=SUMIFS('明细'!D:D,'明细'!H:H,A3)", "=SUM('明细'!J:J)", "=B3-C3"])
+        # 按明细手算：本人付了车票、酒店、地铁、烧烤、兵马俑和自己的水晶饼
+        self.assertEqual(
+            [[name, paid, round(owed, 2), round(diff, 2)] for name, paid, owed, diff in values[1:4]],
+            [["本人", 4255, 2223, 2032], ["老周", 1828, 2095, -267], ["小林", 396, 2161, -1765]],
+        )
+        transfers = [row[0] for row in values[5:] if row[0]]
+        self.assertCountEqual(transfers[1:], ["老周 → 本人 267.00 元", "小林 → 本人 1,765.00 元"])
+
+    def test_reports_transfers(self):
+        _, out, _, _ = self.write(XIAN)
+
+        self.assertEqual(out["分摊"][0], {"同行人": "本人", "已付": 4255, "应付": 2223, "差额": 2032})
+        self.assertCountEqual(out["转账"], ["老周 → 本人 267.00 元", "小林 → 本人 1,765.00 元"])
+        self.assertEqual(out["人均"]["实际"], 2159.67)
+
+    def test_one_debtor_pays_two_creditors(self):
+        data = json.loads(json.dumps(XIAN))
+        data["明细"][2]["付款人"] = "老周"  # 酒店改由老周付
+
+        _, out, _, _ = self.write(data)
+
+        # 本人已付 2295、应付 2223，老周已付 3788、应付 2095，小林欠 1765
+        self.assertCountEqual(out["转账"], ["小林 → 老周 1,693.00 元", "小林 → 本人 72.00 元"])
+
+    def test_no_transfer_when_everyone_paid_their_share(self):
+        data = {**XIAN, "明细": [{**row, "付款人": "本人", "分摊": ["本人"]} for row in XIAN["明细"]]}
+
+        _, out, _, _ = self.write(data)
+
+        self.assertEqual(out["转账"], ["无需转账"])
+
+
+SOFFICE = shutil.which("soffice") or shutil.which("libreoffice")
+# 让 LibreOffice 打开 xlsx 时总是重算，默认设置下它直接用文件里的计算结果
+RECALC_ALWAYS = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+<item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop></item>
+</oor:items>
+"""
+
+
+@unittest.skipUnless(SOFFICE, "没有 LibreOffice 时跳过重算")
+class LibreOfficeTest(BillTestCase):
+    def recalculate(self, *paths):
+        """用 LibreOffice 打开、重算并另存，返回另存的路径。"""
+        profile = self.folder / "profile"
+        (profile / "user").mkdir(parents=True)
+        (profile / "user/registrymodifications.xcu").write_text(RECALC_ALWAYS, encoding="utf-8")
+        out = self.folder / "recalculated"
+        command = [SOFFICE, f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore"]
+        subprocess.run(command + ["--convert-to", "xlsx", "--outdir", str(out), *map(str, paths)], capture_output=True, timeout=120, check=True)
+        return [out / path.name for path in paths]
+
+    def test_recalculated_values_match_written_ones(self):
+        guard = self.folder / "guard.xlsx"
+        book = xlsxwriter.Workbook(str(guard))
+        book.add_worksheet().write_formula("A1", "=1+1", None, 0)  # 故意写错的计算结果
+        book.close()
+        bills = [self.generate(HANGZHOU, "杭州.xlsx"), self.generate(XIAN, "西安.xlsx")]
+
+        *recalculated, guard_after = self.recalculate(*bills, guard)
+
+        self.assertEqual(openpyxl.load_workbook(guard_after, data_only=True).active["A1"].value, 2, "LibreOffice 没有重算")
+        for path, after in zip(bills, recalculated):
+            formulas = openpyxl.load_workbook(path)
+            written = openpyxl.load_workbook(path, data_only=True)
+            computed = openpyxl.load_workbook(after, data_only=True)
+            for sheet in formulas.sheetnames:
+                for row in formulas[sheet].iter_rows():
+                    for cell in row:
+                        if isinstance(cell.value, str) and cell.value.startswith("="):
+                            with self.subTest(f"{path.name} {sheet}!{cell.coordinate}"):
+                                self.assertAlmostEqual(computed[sheet][cell.coordinate].value, written[sheet][cell.coordinate].value, places=6)
+
+
+class ReadTest(BillTestCase):
+    def read(self, path):
+        code, out, err = run_cli(bill, "read", str(path))
+        self.assertEqual((code, err), (0, ""))
+        return json.loads(out)
+
+    def test_reads_back_what_was_written(self):
+        for data in (HANGZHOU, XIAN):
+            with self.subTest(data["标题"]):
+                self.assertEqual(self.read(self.generate(data, f"{data['标题']}.xlsx")), data)
+
+    def test_keeps_cells_edited_by_the_user(self):
+        path = self.generate(HANGZHOU)
+        book = openpyxl.load_workbook(path)
+        detail, summary = book["明细"], book["汇总"]
+        detail["D19"] = 400  # 楼外楼
+        detail["G19"] = "少点了一个菜"
+        detail["A15"] = datetime.datetime(2026, 12, 20)  # Excel 会把用户输入的 12-20 存成日期
+        detail["E15"] = datetime.datetime(2026, 12, 20, 17, 55)
+        summary["E9"] = "飞来峰免费，游船按 55 元一张"
+        book.save(path)
+
+        data = self.read(path)
+
+        self.assertEqual(data["明细"][17]["项目"], "午饭：楼外楼(杭州西湖风景名胜区店)")
+        self.assertEqual((data["明细"][17]["金额"], data["明细"][17]["备注"]), (400, "少点了一个菜"))
+        self.assertEqual((data["明细"][13]["日期"], data["明细"][13]["时间"]), ("12-20", "2026-12-20 17:55"))
+        self.assertEqual(data["原因"]["门票"], "飞来峰免费，游船按 55 元一张")
+        self.assertEqual(data["明细"][16], HANGZHOU["明细"][16])
+
+    def test_keeps_payer_and_shares_edited_by_the_user(self):
+        path = self.generate(XIAN)
+        book = openpyxl.load_workbook(path)
+        detail = book["明细"]
+        detail["H10"] = "老周"  # 烧烤改为老周付，小林没吃
+        detail["K10"] = 0
+        detail.append(["10-03", "其他", "矿泉水", 9, None, "口述", None, "小林"])  # 用户加的一行，没填分摊
+        book.save(path)
+
+        details = self.read(path)["明细"]
+
+        self.assertEqual(details[8]["付款人"], "老周")
+        self.assertEqual(details[8]["分摊"], ["本人", "老周"])
+        self.assertEqual(details[14], {"日期": "10-03", "类别": "其他", "项目": "矿泉水", "金额": 9, "来源": "口述", "付款人": "小林"})
+
+    def test_reports_files_it_cannot_read(self):
+        other = self.folder / "别的表.xlsx"
+        openpyxl.Workbook().save(other)
+        edited = self.generate(HANGZHOU)
+        book = openpyxl.load_workbook(edited)
+        book["汇总"]["A2"] = "12-22 整理"
+        book.save(edited)
+        cases = {
+            "不存在": (self.folder / "没有.xlsx", "没有.xlsx"),
+            "不是 xlsx": (pathlib.Path(__file__), "test_bill.py"),
+            "不是账单": (other, "汇总"),
+            "说明行被改了": (edited, "A2"),
+        }
+        for name, (path, fragment) in cases.items():
+            with self.subTest(name):
+                code, out, err = run_cli(bill, "read", str(path))
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(fragment, err)
+
+
+if __name__ == "__main__":
+    unittest.main()
