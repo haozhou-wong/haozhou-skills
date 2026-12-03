@@ -93,6 +93,18 @@ def cookie_file() -> pathlib.Path:
     return path
 
 
+def has_cookies() -> bool:
+    """cookie 文件里有没有 cookie。上游只在扫码登录成功时写入 cookie，一个也没有就是从没登录过。
+
+    没登录时搜索要等到超时才失败（实测连重试和查登录状态约 3 分半），这里先判断，不访问小红书。
+    """
+    try:
+        saved = json.loads(cookie_file().read_text(encoding="utf-8") or "[]")
+    except ValueError:
+        return True  # 读不懂的格式交给上游判断
+    return bool(saved.get("cookies") if isinstance(saved, dict) else saved)
+
+
 @contextlib.contextmanager
 def locked():
     """跨进程的锁，进程退出时由系统释放。拿到锁后先结束上次没关的服务。"""
@@ -296,6 +308,9 @@ def read(path: str, body: dict) -> dict:
 
     搜索报未登录或安全验证时直接报错。其他错误（包括详情的所有报错）等访问间隔后重试 1 次，仍失败就查一次登录状态。
     """
+    installed()
+    if not has_cookies():
+        raise SourceError(NOT_LOGGED_IN)
     last_access = data_dir() / "xiaohongshu-last-access"
     log = data_dir() / "xiaohongshu.log"
     with locked():

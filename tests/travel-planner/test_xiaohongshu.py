@@ -109,6 +109,12 @@ class XhsTestCase(unittest.TestCase):
         if self.install:
             self.run_ok("install", sha256=hashlib.sha256(FAKE).hexdigest())
             self.events_path().unlink()
+            self.save_cookies([{"name": "session", "value": "test"}])  # 当作扫码登录过
+
+    def save_cookies(self, cookies):
+        """按上游的格式写 cookie 文件，上游只在扫码登录成功时写入 cookie。"""
+        path = self.root / "config/travel-planner/xiaohongshu-cookies.json"
+        path.write_text(json.dumps({"version": 2, "seed": 1, "cookies": cookies}))
 
     def configure(self, **settings):
         self.settings.update(settings)
@@ -450,6 +456,16 @@ class LockTest(XhsTestCase):
 
 class ErrorTest(XhsTestCase):
     """报错分未登录、安全验证和其他三类。其他错误按访问间隔重试一次，仍失败就查一次登录状态。"""
+
+    def test_never_logged_in_fails_at_once(self):
+        self.save_cookies([])
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
+
+        err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("未登录", err)
+        self.assertEqual(self.events(), [])  # 没起服务，没访问小红书
+        self.assertEqual(self.waits(), [])
 
     def test_not_logged_in(self):
         self.reply(SEARCH, "xiaohongshu_search_login_required.json")

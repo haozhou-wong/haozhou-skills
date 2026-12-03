@@ -103,10 +103,12 @@ def main():
         record("exit")
         sys.exit(1)
     time.sleep(settings.get("start_delay", 0))
-    # 真服务启动时把 seed 写进 cookie 文件，文件不存在时以 0644 新建
-    cookies = os.environ["COOKIES_PATH"]
-    with open(os.open(cookies, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), "w") as f:
-        f.write('{"version": 2, "seed": 1, "cookies": []}')
+    # 真服务启动时，cookie 文件里没有 seed 就写一个进去，保留已有的 cookie，文件不存在时以 0644 新建
+    cookies = pathlib.Path(os.environ["COOKIES_PATH"])
+    saved = json.loads(cookies.read_text() or "{}") if cookies.exists() else {}
+    if not saved.get("seed"):
+        with open(os.open(cookies, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), "w") as f:
+            json.dump({"version": 2, "seed": 1, "cookies": saved.get("cookies") or []}, f)
     log(f"启动 HTTP 服务器: {address}")
     server = http.server.ThreadingHTTPServer((host, int(port)), Handler)
     server.daemon_threads = True
