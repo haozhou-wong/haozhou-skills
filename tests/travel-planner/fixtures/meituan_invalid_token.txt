@@ -1,0 +1,9 @@
+🔍 查询中: 杭州 - 西湖附近的景点
+{
+  "status": "error",
+  "error": {
+    "code": "E_AUTH",
+    "message": "Unauthorized",
+    "suggestion": "请设置环境变量 MEITUAN_HT_TOKEN"
+  }
+}
