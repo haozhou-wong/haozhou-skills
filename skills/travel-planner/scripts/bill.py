@@ -200,9 +200,13 @@ def write(args) -> dict:
     problems = validate(data)
     if problems:
         raise BillError("明细的格式不对，见 write --help：\n" + "\n".join(problems))
-    if path.exists() and "指纹" not in data:
+    try:
+        current = path.read_bytes()  # 只看一次，另一个会话可能正好在这期间生成了同一份账单
+    except FileNotFoundError:
+        current = None
+    if current is not None and "指纹" not in data:
         raise BillError("替换现有账单时，输入里要带上 read 输出的“指纹”。先 read，合并新的几笔后再 write --overwrite")
-    if path.exists() and data["指纹"] != fingerprint(path.read_bytes()):
+    if current is not None and data["指纹"] != fingerprint(current):
         raise BillError("账单在 read 之后又改过（例如用户在 Excel 里又存了一次），没有替换。先重新 read，合并新的几笔后再 write --overwrite")
     # 先写到同一文件夹的临时文件再替换，生成失败时原有的账单不受影响
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", suffix=".xlsx", delete=False) as tmp:

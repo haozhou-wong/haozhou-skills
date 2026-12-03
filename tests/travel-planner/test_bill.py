@@ -139,6 +139,27 @@ class WriteTest(BillTestCase):
         self.assertIn("12-25 生成", openpyxl.load_workbook(path)["汇总"]["A2"].value)
         self.assertEqual([p.name for p in self.folder.iterdir()], ["账单.xlsx"])
 
+    def test_a_bill_created_meanwhile_by_another_session_is_kept(self):
+        other = self.generate(XIAN, "另一个会话.xlsx")
+        path = self.folder / "账单.xlsx"
+        real_exists, calls = pathlib.Path.exists, []
+
+        def exists(self):
+            """另一个会话正好在这个会话查过账单在不在之后，生成了同一份账单。"""
+            if self == path:
+                calls.append(self)
+                if len(calls) <= 2:
+                    shutil.copy(other, path)
+                    return False
+            return real_exists(self)
+
+        with mock.patch.object(pathlib.Path, "exists", exists):
+            code, out, err, _ = self.write(HANGZHOU)
+
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("read", err)
+        self.assertEqual(path.read_bytes(), other.read_bytes())
+
     def test_overwrite_needs_the_fingerprint_from_read(self):
         path = self.generate(HANGZHOU)
         before = path.read_bytes()
