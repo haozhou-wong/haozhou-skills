@@ -6,7 +6,7 @@
 uv run --no-project --with XlsxWriter --with openpyxl python -m unittest discover -s tests/travel-planner
 ```
 
-`bill.py` 依赖 XlsxWriter，读账单的测试要用 openpyxl，所以命令带上这两个库。
+`bill.py` 用 XlsxWriter 写账单、用 openpyxl 读账单，测试在进程内加载它，所以命令带上这两个库。
 
 联网测试默认跳过。设了下面的环境变量才运行，运行时不替换网络和配置目录，读的是 `~/.config/travel-planner/` 里真实的 key 和登录态：
 
