@@ -86,6 +86,9 @@ def validate(data) -> list[str]:
             f"预算要写 6 个类别（{'、'.join(CATEGORIES)}）的金额，没有预算的写 0。"
             f"缺少或不是数字（绝对值小于 1 万亿）：{'、'.join(missing) or '无'}，多出：{'、'.join(extra) or '无'}"
         )
+    fine = [f"{cat} {budget[cat]}" for cat in CATEGORIES if is_amount(budget.get(cat)) and not whole_cents(budget[cat])]
+    if fine:
+        problems.append(f"预算最多两位小数，现在是 {'、'.join(fine)}")
     reasons = data.get("原因", {})
     if set(reasons) - set(CATEGORIES) or not all(isinstance(text, str) for text in reasons.values()):
         problems.append(f"原因的类别应为 {'、'.join(CATEGORIES)} 之一，原因应为文字")
@@ -435,7 +438,7 @@ FORMAT = """\
 
 - 标题、出行日期、人数、生成日期：写进汇总表的前两行。出行日期照抄旅行档案，人数用来算人均，
   生成日期写当天 MM-DD。read 读出的是上次生成的日期，重新生成前改成当天。
-- 预算：6 个类别都要写，取自旅行档案的预算明细，没有预算的写 0。
+- 预算：6 个类别都要写，取自旅行档案的预算明细，单位是元，最多两位小数，没有预算的写 0。
 - 原因：各类别实际和预算差多少的原因，没有原因的类别不写。
 - 明细：一笔一行，表里按这个顺序排。日期写使用日 MM-DD，类别是 6 类之一，金额的单位是元，
   最多两位小数，部分退款记负数，时间写付款时间 YYYY-MM-DD HH:MM。时间和备注可以省略，其余必填。
