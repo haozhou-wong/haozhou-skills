@@ -25,8 +25,11 @@ class SourceError(Exception):
     pass
 
 
-def request(path: str, params: dict) -> dict:
-    """发出请求，返回去掉 status、info、infocode 的响应。值为 None 的参数不发。高德出错时 HTTP 状态仍是 200，看 status 判断。"""
+def request(path: str, params: dict, need: str) -> dict:
+    """发出请求，返回去掉 status、info、infocode 的响应。值为 None 的参数不发。高德出错时 HTTP 状态仍是 200，看 status 判断。
+
+    need 是响应里必须有的部分：地点的 pois（列表）或路线的 route（对象），没有时按接口改了报错。
+    """
     params = {k: v for k, v in params.items() if v is not None}
     query = urllib.parse.urlencode({**params, "key": config.require_key("AMAP_API_KEY")})
     req = urllib.request.Request(f"{API}{path}?{query}")
@@ -48,6 +51,8 @@ def request(path: str, params: dict) -> dict:
         if data.get("infocode") in KEY_ERRORS:
             message += f"，请检查 {config.env_file()} 或环境变量里的 AMAP_API_KEY"
         raise SourceError(message)
+    if not isinstance(data.get(need), list if need == "pois" else dict):
+        raise SourceError(f"高德返回的内容格式不对，没有 {need}，可能是接口改了")
     return {k: v for k, v in data.items() if k not in ("status", "info", "infocode")}
 
 
@@ -55,12 +60,12 @@ def poi(args) -> dict:
     params = {"keywords": args.keywords, "show_fields": "business,children"}
     if args.city:
         params.update(region=args.city, city_limit="true")
-    return request("/v5/place/text", params)
+    return request("/v5/place/text", params, "pois")
 
 
 def around(args) -> dict:
     params = {"location": args.location, "keywords": args.keywords, "types": args.types, "radius": args.radius}
-    return request("/v5/place/around", {**params, "show_fields": "business"})
+    return request("/v5/place/around", {**params, "show_fields": "business"}, "pois")
 
 
 def drop(obj, keys: set):
@@ -74,17 +79,17 @@ def drop(obj, keys: set):
 
 def driving(args) -> dict:
     params = {"origin": args.origin, "destination": args.destination, "show_fields": "cost"}
-    return drop(request("/v5/direction/driving", params), {"steps"})
+    return drop(request("/v5/direction/driving", params, "route"), {"steps"})
 
 
 def transit(args) -> dict:
     params = {"origin": args.origin, "destination": args.destination, "city1": args.city1, "city2": args.city2 or args.city1}
     params.update(date=args.date, time=args.time, show_fields="cost")
-    return drop(request("/v5/direction/transit/integrated", params), {"steps", "via_stops"})
+    return drop(request("/v5/direction/transit/integrated", params, "route"), {"steps", "via_stops"})
 
 
 def walking(args) -> dict:
-    return request("/v5/direction/walking", {"origin": args.origin, "destination": args.destination, "show_fields": "cost"})
+    return request("/v5/direction/walking", {"origin": args.origin, "destination": args.destination, "show_fields": "cost"}, "route")
 
 
 def date_arg(text: str) -> str:

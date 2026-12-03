@@ -148,6 +148,21 @@ class ErrorTest(QweatherTestCase):
 
         self.assert_fails_with("和风返回的内容格式不对", "days")
 
+    def test_reply_without_the_expected_list_is_reported(self):
+        cases = {
+            "预警是 null": ("/weatheralert/v1/current/", "alerts", b'{"metadata":{"zeroResult":true},"alerts":null}'),
+            "逐日预报是空的": ("/weather/v1/daily/", "daily", b'{"metadata":{},"days":[]}'),
+            "逐时预报不是列表": ("/weather/v1/hourly/", "hourly", b'{"metadata":{},"hours":{}}'),
+        }
+        for name, (path, command, body) in cases.items():
+            with self.subTest(name):
+                self.net.add(f"{API}{path}", body)
+
+                code, out, err = self.cli(qweather, command, EAST)
+
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("和风返回的内容格式不对", err)
+
     def test_key_in_an_error_message_is_masked(self):
         self.net.add(f"{API}/weather/v1/daily/", *[urllib.error.URLError("X-QW-Api-Key: qweather-test-key")] * 2)
 

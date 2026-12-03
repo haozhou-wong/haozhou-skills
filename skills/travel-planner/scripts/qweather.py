@@ -89,18 +89,26 @@ def request(path: str, params: dict) -> dict:
         raise SourceError("和风返回的内容不是 JSON") from None
 
 
+def listed(data: dict, name: str, empty: bool = False) -> list:
+    """响应里名为 name 的列表。不是列表，或者不该为空却是空的，按接口改了报错。"""
+    value = data.get(name)
+    if not isinstance(value, list) or not (value or empty):
+        raise SourceError(f"和风返回的内容格式不对，{name} 不是预期的列表，可能是接口改了")
+    return value
+
+
 def daily(args) -> dict:
     data = request(f"/weather/v1/daily/{args.location}", {"days": 10})
-    return {"days": [pick(day, DAY) for day in data["days"]]}
+    return {"days": [pick(day, DAY) for day in listed(data, "days")]}
 
 
 def hourly(args) -> dict:
     data = request(f"/weather/v1/hourly/{args.location}", {"hours": args.hours})
-    return {"hours": [pick(hour, HOUR) for hour in data["hours"]]}
+    return {"hours": [pick(hour, HOUR) for hour in listed(data, "hours")]}
 
 
 def alerts(args) -> dict:
-    return {"alerts": request(f"/weatheralert/v1/current/{args.location}", {})["alerts"]}
+    return {"alerts": listed(request(f"/weatheralert/v1/current/{args.location}", {}), "alerts", empty=True)}
 
 
 def hours_arg(text: str) -> int:

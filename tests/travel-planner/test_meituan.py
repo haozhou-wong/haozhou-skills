@@ -145,6 +145,16 @@ class ErrorTest(MeituanTestCase):
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn("美团输出的内容格式不对", err)
 
+    def test_empty_answer_is_reported(self):
+        for data in ("null", '""', "{}"):
+            with self.subTest(data):
+                self.npx.add("query", Run(f'{{"status":"success","data":{data}}}'))
+
+                code, out, err = self.cli(meituan, "query", CHECK, "--city", "杭州")
+
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("美团输出的内容格式不对", err)
+
     def test_token_in_cli_output_is_masked(self):
         self.npx.add("query", Run(stderr='{"status":"error","error":{"code":"E_API_ERROR","message":"bad token meituan-test-token"}}', returncode=1))
 

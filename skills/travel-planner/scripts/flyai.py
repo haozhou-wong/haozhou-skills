@@ -60,7 +60,11 @@ def run(command: str, options: dict) -> dict:
     # status 非 0 是 flyai 拒绝了这次查询（日期已过、时段内没有车次等），message 写了原因
     if result["status"] != 0:
         raise SourceError(f"flyai 没有给出结果：{result['message']}")
-    return result["data"] or {"itemList": []}
+    if not result["data"]:  # 没有结果时 data 为 null
+        return {"itemList": []}
+    if not isinstance(result["data"].get("itemList"), list):
+        raise SourceError("flyai 输出的内容格式不对，data 里没有 itemList，可能是接口改了")
+    return result["data"]
 
 
 def date_arg(text: str) -> str:

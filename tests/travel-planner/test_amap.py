@@ -211,6 +211,20 @@ class ErrorTest(AmapTestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("高德返回的内容格式不对", err)
 
+    def test_reply_without_the_expected_part_is_reported(self):
+        cases = {
+            "地点没有 pois": ("/v5/place/text", ("poi", "知味观")),
+            "路线没有 route": ("/v5/direction/walking", ("walking", "120.16,30.25", "120.17,30.26")),
+        }
+        for name, (path, argv) in cases.items():
+            with self.subTest(name):
+                self.net.add(f"{API}{path}", b'{"status":"1","info":"OK","infocode":"10000","count":"0"}')
+
+                code, out, err = self.cli(amap, *argv)
+
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("高德返回的内容格式不对", err)
+
     def test_key_in_an_error_message_is_masked(self):
         self.net.add(f"{API}/v5/place/text", *[urllib.error.URLError(f"{API}/v5/place/text?key=amap-test-key")] * 2)
 

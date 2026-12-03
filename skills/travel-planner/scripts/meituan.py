@@ -60,9 +60,12 @@ def query(args) -> dict:
             message += f"，请检查 {config.env_file()} 或环境变量里的 MEITUAN_HT_TOKEN"
         raise SourceError(message)
     try:
-        return {"data": json.loads(proc.stdout)["data"]}
+        answer = json.loads(proc.stdout)["data"]
     except (ValueError, KeyError):
         raise SourceError("美团输出的内容不是预期的 JSON") from None
+    if not (isinstance(answer, str) and answer.strip()):
+        raise SourceError("美团输出的内容格式不对，data 不是回答的文字，可能是接口改了")
+    return {"data": answer}
 
 
 def build_parser() -> argparse.ArgumentParser:
