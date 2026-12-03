@@ -263,6 +263,39 @@ def transfers(split):
     return [[text, round(amount, 2)] for text, amount, *_ in split[7:]]
 
 
+class TotalsTest(BillTestCase):
+    def edit(self, path, **cells):
+        book = openpyxl.load_workbook(path)
+        for cell, value in cells.items():
+            book["明细"][cell] = value
+        book.save(path)
+
+    def test_reports_totals_after_the_user_edits_amounts(self):
+        path = self.generate(XIAN)
+        self.edit(path, D10=298)  # 烧烤从 238 元改成 298 元
+        edited = path.read_bytes()
+
+        code, out, err = run_cli(bill, "totals", str(path))
+
+        self.assertEqual((code, err), (0, ""))
+        out = json.loads(out)
+        self.assertEqual(out["汇总"][3], {"类别": "餐饮", "预算": 1200, "实际": 736, "差额": -464})
+        self.assertEqual(out["合计"], {"预算": 6900, "实际": 6539, "差额": -361})
+        self.assertEqual(out["人均"], {"预算": 2300, "实际": 2179.67})
+        self.assertEqual(out["转账"], ["老周 → 本人 287.00 元", "小林 → 本人 1,785.00 元"])
+        self.assertEqual(path.read_bytes(), edited)
+
+    def test_reports_what_the_user_needs_to_fix(self):
+        path = self.generate(XIAN)
+        self.edit(path, D10="约 300")
+
+        code, out, err = run_cli(bill, "totals", str(path))
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("明细第 9 笔", err)
+        self.assertIn("约 300", err)
+
+
 SOFFICE = shutil.which("soffice") or shutil.which("libreoffice")
 # 让 LibreOffice 打开 xlsx 时总是重算，默认设置下它直接用文件里的计算结果
 RECALC_ALWAYS = """<?xml version="1.0" encoding="UTF-8"?>

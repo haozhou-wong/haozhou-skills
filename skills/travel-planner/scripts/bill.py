@@ -157,20 +157,56 @@ def write(args) -> dict:
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", suffix=".xlsx", delete=False) as tmp:
         pass
     try:
-        result = build(data, tmp.name)
+        build(data, tmp.name)
         os.replace(tmp.name, path)
     finally:
         if os.path.exists(tmp.name):
             os.remove(tmp.name)
-    return {"账单": args.path, **result}
+    return {"账单": args.path, **report(data)}
 
 
-def build(data: dict, filename: str) -> dict:
-    """生成账单，返回给 agent 的汇总数。"""
+def tally(data: dict) -> tuple[dict, dict, dict, dict]:
+    """按明细算出各类别的预算和实际，以及每位同行人的已付和应付，都是分数，和账单里公式的结果一致。"""
+    rows, names = data["明细"], data.get("同行人", [])
+    budget = {cat: exact(data["预算"][cat]) for cat in CATEGORIES}
+    actual = {cat: sum((exact(row["金额"]) for row in rows if row["类别"] == cat), Fraction(0)) for cat in CATEGORIES}
+    paid = {name: Fraction(0) for name in names}
+    owed = {name: Fraction(0) for name in names}
+    for row in rows if names else []:
+        paid[row["付款人"]] += exact(row["金额"])
+        for name, share in shares(row, names).items():
+            owed[name] += share
+    return budget, actual, paid, owed
+
+
+def report(data: dict) -> dict:
+    """给 agent 的汇总数：各类别、合计和人均，AA 时还有每人的已付、应付、差额和转账方案，金额保留到分。"""
+    budget, actual, paid, owed = tally(data)
+    budget_total, actual_total = sum(budget.values()), sum(actual.values())
+    result = {
+        "汇总": [
+            {"类别": cat, "预算": yuan(budget[cat]), "实际": yuan(actual[cat]), "差额": yuan(actual[cat] - budget[cat])}
+            for cat in CATEGORIES
+        ],
+        "合计": {"预算": yuan(budget_total), "实际": yuan(actual_total), "差额": yuan(actual_total - budget_total)},
+        "人均": {"预算": yuan(budget_total / data["人数"]), "实际": yuan(actual_total / data["人数"])},
+    }
+    if paid:
+        balance = {name: paid[name] - owed[name] for name in paid}
+        result["分摊"] = [
+            {"同行人": name, "已付": yuan(paid[name]), "应付": yuan(owed[name]), "差额": yuan(balance[name])} for name in paid
+        ]
+        result["转账"] = [
+            f"{transfer(name, value)} {float(abs(value)):,.2f} 元" for name, value in balance.items() if name != ME and round(value, 2)
+        ] or ["无需转账"]
+    return result
+
+
+def build(data: dict, filename: str):
+    """生成账单，公式和计算结果一起写入。"""
     rows = data["明细"]
     people = data["人数"]
-    budget = {cat: Fraction(str(data["预算"][cat])) for cat in CATEGORIES}
-    actual = {cat: sum((Fraction(str(row["金额"])) for row in rows if row["类别"] == cat), Fraction(0)) for cat in CATEGORIES}
+    budget, actual, paid, owed = tally(data)
 
     book = xlsxwriter.Workbook(filename)
     bold = book.add_format({"bold": True})
@@ -206,8 +242,6 @@ def build(data: dict, filename: str) -> dict:
     names = data.get("同行人", [])
     for c, name in enumerate([header(name) for name in DETAIL] + (["付款人"] + names if names else [])):
         detail.write_string(0, c, name, head)  # 人名原样写入，以“=”开头的也不当公式
-    paid = {name: Fraction(0) for name in names}
-    owed = {name: Fraction(0) for name in names}
     for r, row in enumerate(rows, 1):
         detail.write_number(r, DETAIL.index("金额"), row["金额"], money)
         for c, name in enumerate(DETAIL):
@@ -216,10 +250,8 @@ def build(data: dict, filename: str) -> dict:
         if not names:
             continue
         owe = shares(row, names)
-        paid[row["付款人"]] += exact(row["金额"])
         detail.write_string(r, len(DETAIL), row["付款人"])
         for c, name in enumerate(names, len(DETAIL) + 1):
-            owed[name] += owe.get(name, 0)
             if name in owe and not isinstance(row.get("分摊"), dict):  # 均摊的写公式，改了金额跟着变
                 share = f"=D{r + 1}" if len(owe) == 1 else f"=D{r + 1}/{len(owe)}"
                 detail.write_formula(r, c, share, money, number(owe[name]))
@@ -232,7 +264,6 @@ def build(data: dict, filename: str) -> dict:
     detail.set_column("E:F", 18)
     detail.set_column("G:G", 30)
 
-    result = {}
     if names:
         split = book.add_worksheet("分摊")
         split.write_row(0, 0, ["同行人", "已付（元）", "应付（元）", "差额（元）"], head)
@@ -245,34 +276,15 @@ def build(data: dict, filename: str) -> dict:
         top = len(names) + 2
         split.write(top, 0, f"差额为正的应收回，为负的应付出。每位同伴和{ME}结算：", bold)
         split.write_row(top + 1, 0, ["转账", "金额（元）"], head)
-        transfers = []
         for r, name in enumerate([name for name in names if name != ME], top + 2):
             i = names.index(name) + 2  # 这位同伴在上表的行号
             balance = paid[name] - owed[name]
             formula = f'=IF(ROUND(D{i},2)<0,A{i}&" → {ME}",IF(ROUND(D{i},2)>0,"{ME} → "&A{i},A{i}&" 无需转账"))'
             split.write_formula(r, 0, formula, None, transfer(name, balance))
             split.write_formula(r, 1, f"=ABS(D{i})", money, number(abs(balance)))
-            if round(balance, 2):
-                transfers.append(f"{transfer(name, balance)} {float(abs(balance)):,.2f} 元")
         split.set_column("A:A", 12)
         split.set_column("B:D", 12)
-        result = {
-            "分摊": [
-                {"同行人": name, "已付": yuan(paid[name]), "应付": yuan(owed[name]), "差额": yuan(paid[name] - owed[name])}
-                for name in names
-            ],
-            "转账": transfers or ["无需转账"],
-        }
     book.close()
-    return {
-        "汇总": [
-            {"类别": cat, "预算": yuan(budget[cat]), "实际": yuan(actual[cat]), "差额": yuan(actual[cat] - budget[cat])}
-            for cat in CATEGORIES
-        ],
-        "合计": {"预算": yuan(budget_total), "实际": yuan(actual_total), "差额": yuan(actual_total - budget_total)},
-        "人均": {"预算": yuan(budget_total / people), "实际": yuan(actual_total / people)},
-        **result,
-    }
 
 
 def text(value, name: str):
@@ -331,6 +343,14 @@ def read(args) -> dict:
     return data
 
 
+def totals(args) -> dict:
+    data = read(args)
+    problems = validate(data)
+    if problems:
+        raise BillError("账单里有几处算不了，请用户在 Excel 里改正：\n" + "\n".join(problems))
+    return {"账单": args.path, **report(data)}
+
+
 FORMAT = """\
 明细的交换格式：write 从标准输入读一个 JSON 对象，read 输出同样格式的对象，加上新的几笔后可以直接交给 write。
 
@@ -369,6 +389,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command.add_argument("path", help="账单的路径")
     command.set_defaults(run=read)
+
+    command = commands.add_parser(
+        "totals",
+        help="按现有账单的明细（包括用户在 Excel 里的修改）算出汇总数，不改账单",
+        description="输出同 write：各类别的预算、实际和差额，合计和人均，AA 时还有分摊和转账方案。用户只在 Excel 里改了账单时，用它同步旅行档案里的总数。",
+    )
+    command.add_argument("path", help="账单的路径")
+    command.set_defaults(run=totals)
     return parser
 
 
