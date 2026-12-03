@@ -157,6 +157,8 @@ class InvalidInputTest(BillTestCase):
             "不分摊却写了付款人": ({**HANGZHOU, "明细": [{**HANGZHOU["明细"][0], "付款人": "本人"}]}, "同行人", "付款人"),
             "金额不是有限的数": (row(1, 金额=float("nan")), "明细第 2 笔", "金额"),
             "预算不是有限的数": ({**HANGZHOU, "预算": {**HANGZHOU["预算"], "住宿": float("inf")}}, "预算", "住宿"),
+            "金额不是整分": (row(1, 金额=48.005), "明细第 2 笔", "两位小数"),
+            "分摊的金额不是整分": (row(8, 分摊={"本人": 158.005, "老周": 79.995}), "明细第 9 笔", "两位小数"),
             "金额大到 Excel 算不准": (row(1, 金额=10**400), "明细第 2 笔", "金额", "1 万亿"),
             "预算大到 Excel 算不准": ({**HANGZHOU, "预算": {**HANGZHOU["预算"], "住宿": 1e13}}, "预算", "住宿", "1 万亿"),
             "分摊的金额大到 Excel 算不准": (row(8, 分摊={"本人": 10**13, "老周": 238 - 10**13}), "明细第 9 笔", "分摊"),
@@ -194,7 +196,7 @@ class SplitTest(BillTestCase):
         detail = rows(openpyxl.load_workbook(self.generate(XIAN))["明细"])
 
         self.assertEqual(detail[0][7:], ["付款人", "本人", "老周", "小林"])
-        self.assertEqual(detail[1][7:], ["本人", "=D2/3", "=D2/3", "=D2/3"])
+        self.assertEqual(detail[1][7:], ["本人", "=D2-ROUND(D2/3,2)*2", "=ROUND(D2/3,2)", "=ROUND(D2/3,2)"])
         # 小林自己买的冰箱贴只算在他头上
         self.assertEqual(detail[8][2], "纪念品：兵马俑冰箱贴")
         self.assertEqual(detail[8][7:], ["小林", 0, 0, "=D9"])
@@ -216,10 +218,11 @@ class SplitTest(BillTestCase):
         self.assertEqual(book.sheetnames, ["汇总", "明细", "分摊"])
         self.assertEqual(formulas[0], ["同行人", "已付（元）", "应付（元）", "差额（元）"])
         self.assertEqual(formulas[2], ["老周", "=SUMIFS('明细'!D:D,'明细'!H:H,A3)", "=SUM('明细'!J:J)", "=B3-C3"])
-        # 按明细手算：本人付了车票、酒店、地铁、烧烤、兵马俑和自己的水晶饼
+        # 按明细手算：本人付了车票、酒店、地铁、烧烤、兵马俑和自己的水晶饼。
+        # 酒店 1960、烧烤 238、打车 52 三人均摊除不尽，零头各 1 分算在本人头上
         self.assertEqual(
             [[name, paid, round(owed, 2), round(diff, 2)] for name, paid, owed, diff in values[1:4]],
-            [["本人", 4255, 2223, 2032], ["老周", 1828, 2095, -267], ["小林", 396, 2161, -1765]],
+            [["本人", 4255, 2223.02, 2031.98], ["老周", 1828, 2094.99, -266.99], ["小林", 396, 2160.99, -1764.99]],
         )
         # 每位同伴一行，和本人结算
         self.assertEqual(formulas[6][:2], ["转账", "金额（元）"])
@@ -227,13 +230,13 @@ class SplitTest(BillTestCase):
             formulas[7][:2],
             ['=IF(ROUND(D3,2)<0,A3&" → 本人",IF(ROUND(D3,2)>0,"本人 → "&A3,A3&" 无需转账"))', "=ABS(D3)"],
         )
-        self.assertEqual(transfers(values), [["老周 → 本人", 267], ["小林 → 本人", 1765]])
+        self.assertEqual(transfers(values), [["老周 → 本人", 266.99], ["小林 → 本人", 1764.99]])
 
     def test_reports_transfers(self):
         _, out, _, _ = self.write(XIAN)
 
-        self.assertEqual(out["分摊"][0], {"同行人": "本人", "已付": 4255, "应付": 2223, "差额": 2032})
-        self.assertEqual(out["转账"], ["老周 → 本人 267.00 元", "小林 → 本人 1,765.00 元"])
+        self.assertEqual(out["分摊"][0], {"同行人": "本人", "已付": 4255, "应付": 2223.02, "差额": 2031.98})
+        self.assertEqual(out["转账"], ["老周 → 本人 266.99 元", "小林 → 本人 1,764.99 元"])
         self.assertEqual(out["人均"]["实际"], 2159.67)
 
     def test_each_companion_settles_with_me(self):
@@ -242,10 +245,20 @@ class SplitTest(BillTestCase):
 
         _, out, _, path = self.write(data)
 
-        # 本人已付 2295、应付 2223，老周已付 3788、应付 2095，小林欠 1765
-        self.assertEqual(out["转账"], ["本人 → 老周 1,693.00 元", "小林 → 本人 1,765.00 元"])
+        # 本人已付 2295、应付 2223.02，老周已付 3788、应付 2094.99，小林欠 1764.99
+        self.assertEqual(out["转账"], ["本人 → 老周 1,693.01 元", "小林 → 本人 1,764.99 元"])
         values = rows(openpyxl.load_workbook(path, data_only=True)["分摊"])
-        self.assertEqual(transfers(values), [["本人 → 老周", 1693], ["小林 → 本人", 1765]])
+        self.assertEqual(transfers(values), [["本人 → 老周", 1693.01], ["小林 → 本人", 1764.99]])
+
+    def test_shares_are_whole_cents_so_transfers_add_up(self):
+        data = {**XIAN, "明细": [{**XIAN["明细"][0], "金额": 100}]}  # 本人付了 100 元，三人均摊
+
+        _, out, _, path = self.write(data)
+
+        self.assertEqual([person["应付"] for person in out["分摊"]], [33.34, 33.33, 33.33])  # 零头算在第一位同行人头上
+        self.assertEqual(out["分摊"][0]["差额"], 66.66)
+        self.assertEqual(out["转账"], ["老周 → 本人 33.33 元", "小林 → 本人 33.33 元"])
+        self.assertEqual(transfers(rows(openpyxl.load_workbook(path, data_only=True)["分摊"])), [["老周 → 本人", 33.33], ["小林 → 本人", 33.33]])
 
     def test_transfers_are_rounded_to_cents(self):
         cases = {
@@ -263,9 +276,9 @@ class SplitTest(BillTestCase):
     def test_half_a_cent_rounds_up_like_excel(self):
         _, out, _, _ = self.write(HALF_CENT)
 
-        # 老周摊 10.01 的一半 5.005，小林摊 0.01 的一半 0.005，正好半分时 Excel 的 ROUND 远离 0 进位
+        # 老周摊 10.01 的一半 5.005，小林摊 0.01 的一半 0.005，正好半分时 Excel 的 ROUND 远离 0 进位，本人摊余下的
         self.assertEqual(
-            [[person["应付"], person["差额"]] for person in out["分摊"]], [[5.01, 5.01], [5.01, -5.01], [0.01, -0.01]]
+            [[person["应付"], person["差额"]] for person in out["分摊"]], [[5, 5.02], [5.01, -5.01], [0.01, -0.01]]
         )
         self.assertEqual(out["转账"], ["老周 → 本人 5.01 元", "小林 → 本人 0.01 元"])
         self.assertEqual(out["人均"]["实际"], 3.34)
@@ -304,7 +317,7 @@ class TotalsTest(BillTestCase):
         self.assertEqual(out["汇总"][3], {"类别": "餐饮", "预算": 1200, "实际": 736, "差额": -464})
         self.assertEqual(out["合计"], {"预算": 6900, "实际": 6539, "差额": -361})
         self.assertEqual(out["人均"], {"预算": 2300, "实际": 2179.67})
-        self.assertEqual(out["转账"], ["老周 → 本人 287.00 元", "小林 → 本人 1,785.00 元"])
+        self.assertEqual(out["转账"], ["老周 → 本人 286.99 元", "小林 → 本人 1,784.99 元"])
         self.assertEqual(path.read_bytes(), edited)
 
     def test_reports_what_the_user_needs_to_fix(self):
@@ -368,7 +381,7 @@ class LibreOfficeTest(BillTestCase):
 
         (after,) = self.recalculate(path)
 
-        self.assertEqual(transfers(rows(openpyxl.load_workbook(after, data_only=True)["分摊"])), [["本人 → 老周", 1693], ["小林 → 本人", 1765]])
+        self.assertEqual(transfers(rows(openpyxl.load_workbook(after, data_only=True)["分摊"])), [["本人 → 老周", 1693.01], ["小林 → 本人", 1764.99]])
 
 
 class ReadTest(BillTestCase):
@@ -431,8 +444,8 @@ class ReadTest(BillTestCase):
 
         self.assertEqual(data["明细"][8]["分摊"], {"本人": 158, "老周": 80})
         self.assertEqual(rows(openpyxl.load_workbook(path)["明细"])[9][7:], ["本人", 158, 80, 0])
-        # 烧烤以外的 6047 元三人均摊，本人另有水晶饼 128 元，小林另有冰箱贴 66 元
-        self.assertEqual([person["应付"] for person in out["分摊"]], [2301.67, 2095.67, 2081.67])
+        # 烧烤以外的 6047 元三人均摊，零头 2 分算在本人头上，本人另有水晶饼 128 元，小林另有冰箱贴 66 元
+        self.assertEqual([person["应付"] for person in out["分摊"]], [2301.68, 2095.66, 2081.66])
         self.assertEqual(self.read(path)["明细"][8]["分摊"], {"本人": 158, "老周": 80})
 
     def test_reports_files_it_cannot_read(self):

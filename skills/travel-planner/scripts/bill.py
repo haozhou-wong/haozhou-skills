@@ -30,7 +30,6 @@ DETAIL = ["日期", "类别", "项目", "金额", "时间", "来源", "备注"] 
 REQUIRED = ["日期", "类别", "项目", "金额", "来源"]
 FIRST = 5  # 汇总表里第一个类别所在的行，从 1 数起
 ME = "本人"  # 同行人里的用户自己，每位同伴都和本人结算
-EQUAL = re.compile(r"=D(\d+)(?:/(\d+))?")  # write 在分摊格里写的均摊公式
 
 
 class BillError(Exception):
@@ -113,6 +112,8 @@ def validate(data) -> list[str]:
             problems.append(f"{where}：类别“{row['类别']}”应为 {'、'.join(CATEGORIES)} 之一")
         if "金额" in row and not is_amount(row["金额"]):
             problems.append(f"{where}：金额应为数字（绝对值小于 1 万亿），现在是 {json.dumps(row['金额'], ensure_ascii=False)}")
+        elif "金额" in row and not whole_cents(row["金额"]):
+            problems.append(f"{where}：金额最多两位小数，现在是 {row['金额']}")
         if names and "付款人" in row and row["付款人"] not in names:
             problems.append(f"{where}：付款人“{row['付款人']}”不在同行人里")
         split = row.get("分摊")
@@ -121,6 +122,8 @@ def validate(data) -> list[str]:
         if isinstance(split, dict):
             if not (split and set(split) <= set(names) and all(is_amount(share) for share in split.values())):
                 problems.append(f"{where}：分摊应为同行人里几人各自的金额，现在是 {json.dumps(split, ensure_ascii=False)}")
+            elif not all(whole_cents(share) for share in split.values()):
+                problems.append(f"{where}：分摊的金额最多两位小数，现在是 {json.dumps(split, ensure_ascii=False)}")
             elif is_amount(row.get("金额")) and sum(map(exact, split.values())) != exact(row["金额"]):
                 problems.append(f"{where}：分摊的金额加起来应等于金额 {row['金额']}，现在是 {json.dumps(split, ensure_ascii=False)}")
         elif not (
@@ -141,12 +144,43 @@ def exact(value) -> Fraction:
     return Fraction(str(value))
 
 
+def whole_cents(value) -> bool:
+    return (exact(value) * 100).denominator == 1
+
+
+def equal_formulas(r: int, k: int) -> tuple[str, str]:
+    """第 r 行由 k 人均摊时 write 写的公式：第一人的和其他人的。其他人摊的保留到分，零头算在第一人头上。"""
+    if k == 1:
+        return f"=D{r}", f"=D{r}"
+    return f"=D{r}-ROUND(D{r}/{k},2)*{k - 1}", f"=ROUND(D{r}/{k},2)"
+
+
+def split_evenly(amount: Fraction, k: int) -> tuple[Fraction, Fraction]:
+    """k 人均摊时第一人和其他人各摊多少，和 equal_formulas 的公式一致。"""
+    other = cents(amount / k)
+    return amount - other * (k - 1), other
+
+
 def shares(row: dict, names: list[str]) -> dict[str, Fraction]:
-    """这一笔每人应摊多少：分摊是对象时按其中的金额，是名单时由名单里的人均摊，省略时全员均摊。"""
+    """这一笔每人应摊多少：分摊是对象时按其中的金额，是名单时由名单里的人均摊，省略时全员均摊。
+
+    均摊时零头算在同行人里排在最前的那位分摊人头上。
+    """
     split = row.get("分摊", names)
     if isinstance(split, dict):
         return {name: exact(share) for name, share in split.items()}
-    return {name: exact(row["金额"]) / len(split) for name in split}
+    sharers = [name for name in names if name in split]
+    first, other = split_evenly(exact(row["金额"]), len(sharers))
+    return {name: first if i == 0 else other for i, name in enumerate(sharers)}
+
+
+def equal_split(cell, r: int) -> int | None:
+    """单元格是 write 在第 r 行写的均摊公式时，返回是几人均摊，否则为 None。"""
+    if not isinstance(cell, str):
+        return None
+    match = re.search(r"/(\d+),2\)", cell)
+    k = int(match[1]) if match else 1
+    return k if cell in equal_formulas(r, k) else None
 
 
 def write(args) -> dict:
@@ -260,8 +294,8 @@ def build(data: dict, filename: str):
         detail.write_string(r, len(DETAIL), row["付款人"])
         for c, name in enumerate(names, len(DETAIL) + 1):
             if name in owe and not isinstance(row.get("分摊"), dict):  # 均摊的写公式，改了金额跟着变
-                share = f"=D{r + 1}" if len(owe) == 1 else f"=D{r + 1}/{len(owe)}"
-                detail.write_formula(r, c, share, money, number(owe[name]))
+                first, other = equal_formulas(r + 1, len(owe))
+                detail.write_formula(r, c, first if name == next(iter(owe)) else other, money, number(owe[name]))
             else:
                 detail.write_number(r, c, number(owe.get(name, Fraction(0))), money)
     detail.freeze_panes(1, 0)
@@ -339,10 +373,12 @@ def read(args) -> dict:
         if names:
             row["付款人"] = cells[payer]
             owe = {name: share for name, share in zip(names, cells[payer + 1 : payer + 1 + len(names)]) if share not in (None, "", 0)}
-            equal = {name: match for name, share in owe.items() if isinstance(share, str) and (match := EQUAL.fullmatch(share)) and int(match[1]) == r}
+            equal = {name: k for name, share in owe.items() if (k := equal_split(share, r))}
             if len(equal) < len(owe):  # 用户填了金额：照记每格的值，均摊公式换成它算出的数
                 if is_amount(row.get("金额")):
-                    owe.update({name: number(exact(row["金额"]) / int(match[2] or 1)) for name, match in equal.items()})
+                    for name, k in equal.items():
+                        first, other = split_evenly(exact(row["金额"]), k)
+                        owe[name] = number(first if owe[name] == equal_formulas(r, k)[0] else other)
                 row["分摊"] = owe
             elif owe and list(owe) != names:  # 都是均摊公式时按名单均摊，一个人都没摊的行按全员均摊
                 row["分摊"] = list(owe)
@@ -372,9 +408,10 @@ FORMAT = """\
 - 预算：6 个类别都要写，取自旅行档案的预算明细，没有预算的写 0。
 - 原因：各类别实际和预算差多少的原因，没有原因的类别不写。
 - 明细：一笔一行，表里按这个顺序排。日期写使用日 MM-DD，类别是 6 类之一，金额的单位是元，
-  部分退款记负数，时间写付款时间 YYYY-MM-DD HH:MM。时间和备注可以省略，其余必填。
+  最多两位小数，部分退款记负数，时间写付款时间 YYYY-MM-DD HH:MM。时间和备注可以省略，其余必填。
 - 和同伴 AA、要分摊表时：加“同行人”，列出全部同行人，用户写“本人”，个数等于人数。
-  每笔加“付款人”。省略“分摊”时全员均摊。只由其中几人均摊的写名单，例如 ["小林"]。
+  每笔加“付款人”。省略“分摊”时全员均摊。只由其中几人均摊的写名单，例如 ["小林"]。均摊时每人
+  摊的保留到分，零头算在同行人里排在最前的那位分摊人头上。
   不均摊的写每人摊多少，例如 {"本人": 158, "老周": 80}，加起来等于金额。用户在 Excel 里
   改过某笔的分摊金额时，read 读出的就是这种写法，原样交给 write 即可。
 
