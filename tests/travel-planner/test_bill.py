@@ -157,6 +157,7 @@ class InvalidInputTest(BillTestCase):
             "明细不是列表": ({**HANGZHOU, "明细": HANGZHOU["明细"][0]}, "明细"),
             "原因不是文字": ({**HANGZHOU, "原因": {"餐饮": 210}}, "原因"),
             "标题不是文字": ({**HANGZHOU, "标题": 3}, "标题"),
+            "同行人里没有本人": (json.loads(json.dumps(XIAN, ensure_ascii=False).replace("本人", "阿杰")), "同行人", "本人"),
         }
         for name, (data, *fragments) in cases.items():
             with self.subTest(name):
@@ -205,31 +206,58 @@ class SplitTest(BillTestCase):
             [[name, paid, round(owed, 2), round(diff, 2)] for name, paid, owed, diff in values[1:4]],
             [["本人", 4255, 2223, 2032], ["老周", 1828, 2095, -267], ["小林", 396, 2161, -1765]],
         )
-        transfers = [row[0] for row in values[5:] if row[0]]
-        self.assertCountEqual(transfers[1:], ["老周 → 本人 267.00 元", "小林 → 本人 1,765.00 元"])
+        # 每位同伴一行，和本人结算
+        self.assertEqual(formulas[6][:2], ["转账", "金额（元）"])
+        self.assertEqual(
+            formulas[7][:2],
+            ['=IF(ROUND(D3,2)<0,A3&" → 本人",IF(ROUND(D3,2)>0,"本人 → "&A3,A3&" 无需转账"))', "=ABS(D3)"],
+        )
+        self.assertEqual(transfers(values), [["老周 → 本人", 267], ["小林 → 本人", 1765]])
 
     def test_reports_transfers(self):
         _, out, _, _ = self.write(XIAN)
 
         self.assertEqual(out["分摊"][0], {"同行人": "本人", "已付": 4255, "应付": 2223, "差额": 2032})
-        self.assertCountEqual(out["转账"], ["老周 → 本人 267.00 元", "小林 → 本人 1,765.00 元"])
+        self.assertEqual(out["转账"], ["老周 → 本人 267.00 元", "小林 → 本人 1,765.00 元"])
         self.assertEqual(out["人均"]["实际"], 2159.67)
 
-    def test_one_debtor_pays_two_creditors(self):
+    def test_each_companion_settles_with_me(self):
         data = json.loads(json.dumps(XIAN))
         data["明细"][2]["付款人"] = "老周"  # 酒店改由老周付
 
-        _, out, _, _ = self.write(data)
+        _, out, _, path = self.write(data)
 
         # 本人已付 2295、应付 2223，老周已付 3788、应付 2095，小林欠 1765
-        self.assertCountEqual(out["转账"], ["小林 → 老周 1,693.00 元", "小林 → 本人 72.00 元"])
+        self.assertEqual(out["转账"], ["本人 → 老周 1,693.00 元", "小林 → 本人 1,765.00 元"])
+        values = rows(openpyxl.load_workbook(path, data_only=True)["分摊"])
+        self.assertEqual(transfers(values), [["本人 → 老周", 1693], ["小林 → 本人", 1765]])
+
+    def test_transfers_are_rounded_to_cents(self):
+        cases = {
+            "三人均摊 100 元": (100, ["老周 → 本人 33.33 元", "小林 → 本人 33.33 元"]),
+            "每人欠不到半分": (0.01, ["无需转账"]),
+        }
+        for name, (amount, expected) in cases.items():
+            with self.subTest(name):
+                data = {**XIAN, "明细": [{**XIAN["明细"][0], "金额": amount}]}
+
+                _, out, _, _ = self.write(data, "--overwrite")
+
+                self.assertEqual(out["转账"], expected)
 
     def test_no_transfer_when_everyone_paid_their_share(self):
         data = {**XIAN, "明细": [{**row, "付款人": "本人", "分摊": ["本人"]} for row in XIAN["明细"]]}
 
-        _, out, _, _ = self.write(data)
+        _, out, _, path = self.write(data)
 
         self.assertEqual(out["转账"], ["无需转账"])
+        values = rows(openpyxl.load_workbook(path, data_only=True)["分摊"])
+        self.assertEqual(transfers(values), [["老周 无需转账", 0], ["小林 无需转账", 0]])
+
+
+def transfers(split):
+    """分摊表最后几行的转账：[谁付给谁, 金额]，金额保留到分。"""
+    return [[text, round(amount, 2)] for text, amount, *_ in split[7:]]
 
 
 SOFFICE = shutil.which("soffice") or shutil.which("libreoffice")
@@ -273,6 +301,16 @@ class LibreOfficeTest(BillTestCase):
                         if isinstance(cell.value, str) and cell.value.startswith("="):
                             with self.subTest(f"{path.name} {sheet}!{cell.coordinate}"):
                                 self.assertAlmostEqual(computed[sheet][cell.coordinate].value, written[sheet][cell.coordinate].value, places=6)
+
+    def test_transfers_follow_edited_details(self):
+        path = self.generate(XIAN, "西安.xlsx")
+        book = openpyxl.load_workbook(path)
+        book["明细"]["H4"] = "老周"  # 酒店改由老周付
+        book.save(path)
+
+        (after,) = self.recalculate(path)
+
+        self.assertEqual(transfers(rows(openpyxl.load_workbook(after, data_only=True)["分摊"])), [["本人 → 老周", 1693], ["小林 → 本人", 1765]])
 
 
 class ReadTest(BillTestCase):

@@ -29,6 +29,7 @@ TOP = ["标题", "出行日期", "人数", "整理日期", "预算", "明细"]  
 DETAIL = ["日期", "类别", "项目", "金额", "时间", "来源", "备注"]  # 明细的字段，表头里金额写作“金额（元）”
 REQUIRED = ["日期", "类别", "项目", "金额", "来源"]
 FIRST = 5  # 汇总表里第一个类别所在的行，从 1 数起
+ME = "本人"  # 同行人里的用户自己，每位同伴都和本人结算
 
 
 class BillError(Exception):
@@ -49,20 +50,10 @@ def yuan(value: Fraction) -> int | float:
     return number(Fraction(round(value, 2)))
 
 
-def settle(balance: dict[str, Fraction]) -> list[str]:
-    """按每人的差额（已付减应付）给出转账方案：欠得最多的先还给垫付最多的。"""
-    debtors = sorted(([name, -value] for name, value in balance.items() if value < 0), key=lambda item: -item[1])
-    creditors = sorted(([name, value] for name, value in balance.items() if value > 0), key=lambda item: -item[1])
-    lines = []
-    while debtors and creditors:
-        amount = min(debtors[0][1], creditors[0][1])
-        if round(amount, 2) > 0:
-            lines.append(f"{debtors[0][0]} → {creditors[0][0]} {float(amount):,.2f} 元")
-        for side in (debtors, creditors):
-            side[0][1] -= amount
-            if side[0][1] == 0:
-                side.pop(0)
-    return lines
+def transfer(name: str, balance: Fraction) -> str:
+    """同伴按差额（已付减应付）和本人结算，谁付给谁。和分摊表里转账一列的公式一致。"""
+    cents = round(balance, 2)
+    return f"{name} → {ME}" if cents < 0 else f"{ME} → {name}" if cents > 0 else f"{name} 无需转账"
 
 
 def validate(data) -> list[str]:
@@ -95,6 +86,8 @@ def validate(data) -> list[str]:
         return problems + [f"同行人应为不重复的名字，现在是 {json.dumps(names, ensure_ascii=False)}"]
     if names and people != len(names):
         problems.append(f"人数是 {people}，同行人有 {len(names)} 个，分摊时两者应相等")
+    if names and ME not in names:
+        problems.append(f"同行人里要有“{ME}”，指用户自己，转账按每位同伴和{ME}结算")
     keys = DETAIL + (["付款人", "分摊"] if names else [])
     for n, row in enumerate(data.get("明细", []), 1):
         where = f"明细第 {n} 笔"
@@ -229,10 +222,18 @@ def build(data: dict, filename: str) -> dict:
             split.write_formula(i, 1, f"=SUMIFS('明细'!D:D,'明细'!H:H,A{i + 1})", money, number(paid[name]))
             split.write_formula(i, 2, f"=SUM('明细'!{column}:{column})", money, number(owed[name]))
             split.write_formula(i, 3, f"=B{i + 1}-C{i + 1}", money, number(paid[name] - owed[name]))
-        transfers = settle({name: paid[name] - owed[name] for name in names}) or ["无需转账"]
-        split.write(len(names) + 2, 0, "差额为正的应收回，为负的应付出。转账方案按整理时的明细算，改了明细不会自动更新：", bold)
-        for i, line in enumerate(transfers, len(names) + 3):
-            split.write(i, 0, line)
+        top = len(names) + 2
+        split.write(top, 0, f"差额为正的应收回，为负的应付出。每位同伴和{ME}结算：", bold)
+        split.write_row(top + 1, 0, ["转账", "金额（元）"], head)
+        transfers = []
+        for r, name in enumerate([name for name in names if name != ME], top + 2):
+            i = names.index(name) + 2  # 这位同伴在上表的行号
+            balance = paid[name] - owed[name]
+            formula = f'=IF(ROUND(D{i},2)<0,A{i}&" → {ME}",IF(ROUND(D{i},2)>0,"{ME} → "&A{i},A{i}&" 无需转账"))'
+            split.write_formula(r, 0, formula, None, transfer(name, balance))
+            split.write_formula(r, 1, f"=ABS(D{i})", money, number(abs(balance)))
+            if round(balance, 2):
+                transfers.append(f"{transfer(name, balance)} {float(abs(balance)):,.2f} 元")
         split.set_column("A:A", 12)
         split.set_column("B:D", 12)
         result = {
@@ -240,7 +241,7 @@ def build(data: dict, filename: str) -> dict:
                 {"同行人": name, "已付": yuan(paid[name]), "应付": yuan(owed[name]), "差额": yuan(paid[name] - owed[name])}
                 for name in names
             ],
-            "转账": transfers,
+            "转账": transfers or ["无需转账"],
         }
     book.close()
     return {
@@ -324,7 +325,7 @@ FORMAT = """\
   每笔加“付款人”。只由其中几人分摊的加“分摊”，例如 ["小林"]，省略时全员均摊。
 
 read 的输出省略空的字段。write 输出各类别的预算、实际和差额，合计和人均，AA 时还有每人的已付、
-应付、差额和转账方案。"""
+应付、差额和转账方案。转账方案是每位同伴和本人结算：差额为负的付给本人，为正的由本人付给他。"""
 
 
 def build_parser() -> argparse.ArgumentParser:
