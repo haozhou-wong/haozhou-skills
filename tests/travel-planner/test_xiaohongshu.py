@@ -59,8 +59,22 @@ def release(asset, body):
     return urlopen
 
 
+def recording(started):
+    """替换 subprocess.Popen：照常起进程，并把它记进 started。"""
+
+    class Popen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    return Popen
+
+
 class XhsTestCase(unittest.TestCase):
-    """配置目录、数据目录和 TMPDIR 换成临时目录，装好假的 xiaohongshu-mcp，替换时钟。结束前等所有服务关掉。"""
+    """配置目录、数据目录和 TMPDIR 换成临时目录，装好假的 xiaohongshu-mcp，替换时钟。
+
+    结束前等起过的进程都退出：login 的后台进程在服务退出后还要删进程号文件，会重建刚被删掉的数据目录。
+    """
 
     asset = "xiaohongshu-mcp-linux-amd64"
     install = True
@@ -72,6 +86,7 @@ class XhsTestCase(unittest.TestCase):
         (self.root / "tmp").mkdir()
         self.settings = {"events": str(self.root / "events.jsonl"), "fixtures": str(HERE / "fixtures")}
         self.clock = Clock()
+        self.started = []
         patches = [
             mock.patch.dict(
                 os.environ,
@@ -84,12 +99,13 @@ class XhsTestCase(unittest.TestCase):
             ),
             mock.patch("time.time", self.clock.time),
             mock.patch("time.sleep", self.clock.sleep),
+            mock.patch("subprocess.Popen", recording(self.started)),
         ]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
         self.configure()
-        self.addCleanup(self.wait_for, self.all_stopped, 20)
+        self.addCleanup(self.wait_until_quiet)
         if self.install:
             self.run_ok("install", sha256=hashlib.sha256(FAKE).hexdigest())
             self.events_path().unlink()
@@ -134,6 +150,12 @@ class XhsTestCase(unittest.TestCase):
 
     def assert_all_stopped(self):
         self.assertTrue(self.all_stopped(), "有服务没关")
+
+    def wait_until_quiet(self):
+        """等脚本和测试起的进程都退出，再等上次被中断的运行留下、由脚本结束的服务也退出。"""
+        for proc in self.started:
+            proc.wait(20)
+        self.wait_for(self.all_stopped, 20)
 
     def waits(self):
         """脚本等访问间隔的那几次 sleep（轮询用的短 sleep 不算）。"""
