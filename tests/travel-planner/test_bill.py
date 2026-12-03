@@ -293,6 +293,14 @@ class SplitTest(BillTestCase):
         self.assertEqual(transfers(values), [["老周 无需转账", 0], ["小林 无需转账", 0]])
 
 
+def edit_detail(path, **cells):
+    """像用户在 Excel 里一样改明细表的几个单元格，用 openpyxl 存，不存公式的计算结果。"""
+    book = openpyxl.load_workbook(path)
+    for cell, value in cells.items():
+        book["明细"][cell] = value
+    book.save(path)
+
+
 def transfers(split):
     """分摊表最后几行的转账：[谁付给谁, 金额]，金额保留到分。"""
     return [[text, round(amount, 2)] for text, amount, *_ in split[7:]]
@@ -383,6 +391,16 @@ class LibreOfficeTest(BillTestCase):
 
         self.assertEqual(transfers(rows(openpyxl.load_workbook(after, data_only=True)["分摊"])), [["本人 → 老周", 1693.01], ["小林 → 本人", 1764.99]])
 
+    def test_share_formulas_written_by_the_user_keep_their_saved_values(self):
+        path = self.generate(XIAN, "西安.xlsx")
+        edit_detail(path, I10="=D10*0.5", J10="=D10*0.25", K10="=D10*0.25")  # 烧烤按 50%、25%、25% 摊
+        (after,) = self.recalculate(path)  # 像 Excel 一样存下公式的计算结果
+
+        code, out, err = run_cli(bill, "read", str(after))
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["明细"][8]["分摊"], {"本人": 119, "老周": 59.5, "小林": 59.5})
+
 
 class ReadTest(BillTestCase):
     def read(self, path):
@@ -447,6 +465,23 @@ class ReadTest(BillTestCase):
         # 烧烤以外的 6047 元三人均摊，零头 2 分算在本人头上，本人另有水晶饼 128 元，小林另有冰箱贴 66 元
         self.assertEqual([person["应付"] for person in out["分摊"]], [2301.68, 2095.66, 2081.66])
         self.assertEqual(self.read(path)["明细"][8]["分摊"], {"本人": 158, "老周": 80})
+
+    def test_share_formulas_written_by_the_user_are_kept(self):
+        path = self.generate(XIAN)
+        # 烧烤 238 元按 50%、25%、25% 摊，用户照着均摊公式的样子写了三个公式
+        edit_detail(path, I10="=ROUND(D10/2,2)", J10="=ROUND(D10/4,2)", K10="=ROUND(D10/4,2)")
+
+        self.assertEqual(self.read(path)["明细"][8]["分摊"], {"本人": 119, "老周": 59.5, "小林": 59.5})
+
+    def test_share_formula_without_a_saved_value_asks_for_an_amount(self):
+        path = self.generate(XIAN)
+        edit_detail(path, I10="=D10*0.5", J10="=D10*0.25", K10="=D10*0.25")  # openpyxl 存的文件里没有公式的计算结果
+
+        code, out, err = run_cli(bill, "read", str(path))
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("=D10*0.5", err)
+        self.assertIn("改成金额", err)
 
     def test_reports_files_it_cannot_read(self):
         other = self.folder / "别的表.xlsx"

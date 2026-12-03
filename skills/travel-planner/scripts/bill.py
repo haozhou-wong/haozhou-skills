@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import io
 import json
 import math
 import os
@@ -336,8 +337,10 @@ def text(value, name: str):
 
 
 def read(args) -> dict:
+    content = pathlib.Path(args.path).read_bytes()
     try:
-        book = openpyxl.load_workbook(args.path)  # 不取计算结果，公式读出来是文字
+        book = openpyxl.load_workbook(io.BytesIO(content))  # 公式读出来是文字
+        saved = openpyxl.load_workbook(io.BytesIO(content), data_only=True)  # Excel 存下的公式计算结果
     except (zipfile.BadZipFile, InvalidFileException) as e:
         raise BillError(f"读不了 {args.path}，不是 xlsx 文件：{e}") from None
     if not {"汇总", "明细"} <= set(book.sheetnames):
@@ -366,7 +369,8 @@ def read(args) -> dict:
     if names:
         data["同行人"] = names
     data["明细"] = []
-    for r, cells in enumerate(detail.iter_rows(min_row=2, values_only=True), 2):
+    rows = zip(detail.iter_rows(min_row=2, values_only=True), saved["明细"].iter_rows(min_row=2, values_only=True))
+    for r, (cells, values) in enumerate(rows, 2):
         row = {name: text(cells[c], name) for name, c in zip(DETAIL, columns) if cells[c] not in (None, "")}
         if not row:
             continue
@@ -374,14 +378,20 @@ def read(args) -> dict:
             row["付款人"] = cells[payer]
             owe = {name: share for name, share in zip(names, cells[payer + 1 : payer + 1 + len(names)]) if share not in (None, "", 0)}
             equal = {name: k for name, share in owe.items() if (k := equal_split(share, r))}
-            if len(equal) < len(owe):  # 用户填了金额：照记每格的值，均摊公式换成它算出的数
-                if is_amount(row.get("金额")):
-                    for name, k in equal.items():
-                        first, other = split_evenly(exact(row["金额"]), k)
-                        owe[name] = number(first if owe[name] == equal_formulas(r, k)[0] else other)
+            if len(equal) == len(owe) and len(set(equal.values())) <= 1:  # 都是 write 写的均摊公式时按名单均摊
+                if owe and list(owe) != names:  # 一个人都没摊的行按全员均摊
+                    row["分摊"] = list(owe)
+            else:  # 用户填了金额或公式：照记每格的值
+                saved_shares = dict(zip(names, values[payer + 1 : payer + 1 + len(names)]))
+                for name, share in owe.items():
+                    if name in equal and is_amount(row.get("金额")):
+                        first, other = split_evenly(exact(row["金额"]), equal[name])
+                        owe[name] = number(first if share == equal_formulas(r, equal[name])[0] else other)
+                    elif name not in equal and isinstance(share, str) and share.startswith("="):
+                        if not is_amount(saved_shares[name]):
+                            raise BillError(f"明细表第 {r} 行“{name}”的分摊是公式 {share}，账单里没存它算出的金额，请用户在 Excel 里把这一格改成金额")
+                        owe[name] = saved_shares[name]
                 row["分摊"] = owe
-            elif owe and list(owe) != names:  # 都是均摊公式时按名单均摊，一个人都没摊的行按全员均摊
-                row["分摊"] = list(owe)
         data["明细"].append(row)
     return data
 
@@ -413,7 +423,8 @@ FORMAT = """\
   每笔加“付款人”。省略“分摊”时全员均摊。只由其中几人均摊的写名单，例如 ["小林"]。均摊时每人
   摊的保留到分，零头算在同行人里排在最前的那位分摊人头上。
   不均摊的写每人摊多少，例如 {"本人": 158, "老周": 80}，加起来等于金额。用户在 Excel 里
-  改过某笔的分摊金额时，read 读出的就是这种写法，原样交给 write 即可。
+  改过某笔的分摊（填了金额或公式）时，read 读出的就是这种写法，公式取 Excel 存下的计算结果，
+  原样交给 write 即可。
 
 read 的输出省略空的字段。write 输出各类别的预算、实际和差额，合计和人均，AA 时还有每人的已付、
 应付、差额和转账方案。转账方案是每位同伴和本人结算：差额为负的付给本人，为正的由本人付给他。"""
