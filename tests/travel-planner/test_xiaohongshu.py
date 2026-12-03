@@ -753,6 +753,32 @@ class LoginTest(XhsTestCase):
         code, _, err = self.cli("login-check")
         self.assertEqual(code, 0, err)
 
+    def test_a_new_login_between_the_check_and_the_cleanup_survives(self):
+        self.configure(scan_after=0.5)
+        self.run_ok("login")
+        self.wait_for(lambda: self.events("scan"))
+        self.wait_for(self.all_stopped)
+        reads, newer = [], []
+        real_state = xhs.login_state
+
+        def racing_state():
+            """login-check 第二次读登录状态（结束这次登录前核对）时，另一个会话正好运行了新的 login。"""
+            state = real_state()
+            reads.append(state)
+            if len(reads) == 2:
+                newer.append(subprocess.Popen([sys.executable, xhs.__file__, "login"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                deadline = time.monotonic() + 3
+                while real_state().get("session") in (None, state["session"]) and time.monotonic() < deadline:
+                    real_sleep(0.05)
+            return state
+
+        with mock.patch.object(xhs, "login_state", racing_state):
+            self.assertEqual(self.run_ok("login-check"), {"logged_in": True})
+        out, err = newer[0].communicate(timeout=60)
+
+        self.assertEqual(newer[0].returncode, 0, err)
+        self.assertIn("png", json.loads(out))
+
     def test_search_waits_until_the_login_window_ends_and_login_is_not_an_access(self):
         self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
         self.run_ok("login")

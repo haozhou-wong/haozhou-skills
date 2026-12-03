@@ -106,9 +106,9 @@ def has_cookies() -> bool:
 
 
 @contextlib.contextmanager
-def locked():
-    """跨进程的锁，进程退出时由系统释放。拿到锁后先结束上次没关的服务。"""
-    with open(data_dir() / "xiaohongshu.lock", "a+") as f:
+def file_lock(path: pathlib.Path):
+    """以 path 为锁文件的跨进程独占锁，进程退出时由系统释放。"""
+    with open(path, "a+") as f:
         if os.name == "nt":
             import msvcrt
 
@@ -123,6 +123,13 @@ def locked():
             import fcntl
 
             fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def locked():
+    """覆盖起停服务和访问的锁。拿到锁后先结束上次没关的服务。"""
+    with file_lock(data_dir() / "xiaohongshu.lock"):
         stop_leftover()
         yield
 
@@ -654,25 +661,33 @@ def save_login_state(state: dict):
     part.replace(path)
 
 
+def state_lock():
+    """改登录状态文件时拿的锁，核对是哪次登录和改文件之间不让别的进程插进来。"""
+    return file_lock(data_dir() / "xiaohongshu-login.lock")
+
+
 def update_login_state(session: str, **fields):
     """只改本次登录的状态，已被新的 login 取代时不动。"""
-    state = login_state()
-    if state.get("session") == session:
-        save_login_state({**state, **fields})
+    with state_lock():
+        state = login_state()
+        if state.get("session") == session:
+            save_login_state({**state, **fields})
 
 
 def end_login(state: dict):
     if state.get("png"):
         pathlib.Path(state["png"]).unlink(missing_ok=True)
-    if login_state().get("session") == state.get("session"):  # 已被新的 login 取代时不动它的状态
-        login_files()[0].unlink(missing_ok=True)
+    with state_lock():
+        if login_state().get("session") == state.get("session"):  # 已被新的 login 取代时不动它的状态
+            login_files()[0].unlink(missing_ok=True)
 
 
 def login(args) -> dict:
     installed()
     end_login(login_state())
     session = secrets.token_hex(8)
-    save_login_state({"session": session, "status": "starting"})
+    with state_lock():
+        save_login_state({"session": session, "status": "starting"})
     detach = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     helper = subprocess.Popen(
         [sys.executable, os.path.abspath(__file__), "login-session", session, str(LOGIN_WINDOW)],
