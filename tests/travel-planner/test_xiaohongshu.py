@@ -1,0 +1,504 @@
+"""xiaohongshu.py：安装、起停服务、访问间隔、跨进程锁、搜索、详情、扫码登录和二维码识别。
+
+服务用 fake_xiaohongshu_mcp.py 冒充，经 install 装成真二进制，测试用真进程起停它。
+"""
+
+import hashlib
+import io
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from unittest import mock
+
+from harness import HERE, config, live_xhs, load_script, run_cli
+
+xhs = load_script("xiaohongshu")
+
+VERSION = config.VERSIONS["xiaohongshu-mcp"]
+FAKE = f"#!{sys.executable}\n".encode() + (HERE / "fake_xiaohongshu_mcp.py").read_bytes()
+real_time, real_sleep = time.time, time.sleep
+
+
+class Clock:
+    """time.time 加上已“睡过”的秒数。sleep 只真睡一小会儿，让等进程、等端口的轮询照常推进。"""
+
+    def __init__(self):
+        self.offset = 0.0
+        self.sleeps = []
+
+    def time(self):
+        return real_time() + self.offset
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.offset += seconds
+        real_sleep(min(seconds, 0.01))
+
+
+def release(asset, body):
+    """替换 urllib.request.urlopen：从发布页下载固定版本的 asset 时返回 body。"""
+
+    def urlopen(url, timeout=None):
+        url = getattr(url, "full_url", url)
+        version = config.VERSIONS["xiaohongshu-mcp"]
+        assert url == f"https://github.com/xpzouying/xiaohongshu-mcp/releases/download/{version}/{asset}", url
+        return io.BytesIO(body)
+
+    return urlopen
+
+
+class XhsTestCase(unittest.TestCase):
+    """配置目录和数据目录换成临时目录，装好假的 xiaohongshu-mcp，替换时钟。"""
+
+    asset = "xiaohongshu-mcp-linux-amd64"
+    install = True
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = pathlib.Path(root.name)
+        self.settings = {"events": str(self.root / "events.jsonl"), "fixtures": str(HERE / "fixtures")}
+        self.clock = Clock()
+        patches = [
+            mock.patch.dict(
+                os.environ,
+                {
+                    "XDG_CONFIG_HOME": str(self.root / "config"),
+                    "XDG_DATA_HOME": str(self.root / "data"),
+                    "FAKE_XHS": str(self.root / "fake.json"),
+                },
+            ),
+            mock.patch("time.time", self.clock.time),
+            mock.patch("time.sleep", self.clock.sleep),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.configure()
+        if self.install:
+            self.run_ok("install", sha256=hashlib.sha256(FAKE).hexdigest())
+            self.events_path().unlink()
+
+    def configure(self, **settings):
+        self.settings.update(settings)
+        (self.root / "fake.json").write_text(json.dumps(self.settings, ensure_ascii=False))
+
+    def events_path(self):
+        return pathlib.Path(self.settings["events"])
+
+    def events(self, kind=None):
+        if not self.events_path().exists():
+            return []
+        lines = [json.loads(line) for line in self.events_path().read_text(encoding="utf-8").splitlines()]
+        return [e for e in lines if kind in (None, e["event"])]
+
+    def cli(self, *argv, sha256=None, body=FAKE):
+        with mock.patch.dict(config.SHA256, {self.asset: sha256 or config.SHA256[self.asset]}):
+            with mock.patch("urllib.request.urlopen", release(self.asset, body)):
+                return run_cli(xhs, *argv)
+
+    def run_ok(self, *argv, **kwargs):
+        code, out, err = self.cli(*argv, **kwargs)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def run_error(self, *argv, **kwargs):
+        code, out, err = self.cli(*argv, **kwargs)
+        self.assertEqual((code, out), (1, ""), err)
+        return err
+
+    def reply(self, path, *fixtures, delay=0):
+        """接口 path 依次返回这些夹具，最后一个之后一直返回最后一个。"""
+        self.configure(**{path: [{"fixture": name, "delay": delay} for name in fixtures]})
+
+    def requests(self, path):
+        return [e for e in self.events("request") if e["path"] == path]
+
+    def assert_all_stopped(self):
+        started = {e["pid"] for e in self.events("start")}
+        stopped = {e["pid"] for e in self.events("exit")}
+        self.assertEqual(started - stopped, set(), "有服务没关")
+
+    def waits(self):
+        """脚本等访问间隔的那几次 sleep（轮询用的短 sleep 不算）。"""
+        return [s for s in self.clock.sleeps if s >= 1]
+
+    def wait_for(self, condition, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "等待超时")
+            real_sleep(0.05)
+
+
+class InstallTest(XhsTestCase):
+    install = False
+
+    def binaries(self):
+        return sorted(p.relative_to(self.root / "data") for p in (self.root / "data").rglob("xiaohongshu-mcp-*") if p.is_file())
+
+    def test_downloads_the_pinned_binary_and_starts_it_once(self):
+        result = self.run_ok("install", sha256=hashlib.sha256(FAKE).hexdigest())
+
+        binary = pathlib.Path(result["binary"])
+        self.assertEqual(result["version"], VERSION)
+        self.assertEqual(binary.read_bytes(), FAKE)
+        self.assertTrue(binary.stat().st_mode & stat.S_IXUSR)
+        self.assertIn(VERSION, binary.parts)
+        self.assertEqual([e["event"] for e in self.events() if e["event"] != "request"], ["start", "exit"])
+        self.assertIsInstance(result["seconds"], int)
+
+    def test_wrong_sha256_installs_nothing(self):
+        err = self.run_error("install", sha256="0" * 64)
+
+        self.assertIn("SHA256", err)
+        self.assertEqual(self.binaries(), [])
+        self.assertEqual(self.events(), [])
+
+    def test_upgrade_removes_the_old_version(self):
+        sha256 = hashlib.sha256(FAKE).hexdigest()
+        with mock.patch.dict(config.VERSIONS, {"xiaohongshu-mcp": "v2.7.6"}):
+            old = self.run_ok("install", sha256=sha256)["binary"]
+
+        new = self.run_ok("install", sha256=sha256)["binary"]
+
+        self.assertNotEqual(old, new)
+        self.assertEqual(self.binaries(), [pathlib.Path(new).relative_to(self.root / "data")])
+
+    def test_unsupported_platform(self):
+        with mock.patch("platform.machine", return_value="aarch64"):
+            err = self.run_error("install")
+
+        self.assertIn("不支持", err)
+        self.assertEqual(self.binaries(), [])
+
+    def test_other_commands_ask_for_install_first(self):
+        for argv in (["search", "杭州 攻略"], ["detail", "64f1a2b3c4d5e6f7a8b9c0d1", "--xsec-token", "t"]):
+            with self.subTest(argv[0]):
+                self.assertIn("install", self.run_error(*argv))
+
+
+SEARCH = "/api/v1/feeds/search"
+DETAIL = "/api/v1/feeds/detail"
+STATUS = "/api/v1/login/status"
+
+
+class ServiceTest(XhsTestCase):
+    """每次查询起一个只听本机、带随机 token 的服务，查完就关。"""
+
+    def setUp(self):
+        super().setUp()
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
+
+    def test_service_listens_on_localhost_with_a_token_and_is_stopped_afterwards(self):
+        self.run_ok("search", "杭州 攻略")
+
+        (start,) = self.events("start")
+        self.assertTrue(start["address"].startswith("127.0.0.1:"))
+        self.assertTrue(all(e["authorized"] for e in self.requests(SEARCH)))
+        self.assertEqual(self.events()[-1]["event"], "exit")
+
+    def test_each_search_starts_its_own_service(self):
+        self.run_ok("search", "杭州 攻略")
+        self.run_ok("search", "西湖 游船")
+
+        starts = self.events("start")
+        self.assertEqual(len(starts), 2)
+        self.assert_all_stopped()
+
+    def test_cookie_file_is_private_and_in_the_config_dir(self):
+        self.run_ok("search", "杭州 攻略")
+
+        cookies = self.root / "config/travel-planner/xiaohongshu-cookies.json"
+        self.assertEqual(self.events("start")[0]["cookies"], str(cookies))
+        self.assertEqual(stat.S_IMODE(cookies.stat().st_mode), 0o600)
+
+    def test_tries_another_port_when_binding_fails(self):
+        self.configure(bind_failures=1)
+
+        self.run_ok("search", "杭州 攻略")
+
+        first, second = self.events("start")
+        self.assertNotEqual(first["address"], second["address"])
+        self.assertEqual(len(self.requests(SEARCH)), 1)
+
+    def test_gives_up_after_three_ports(self):
+        self.configure(bind_failures=3)
+
+        err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("服务器启动失败", err)
+        self.assertEqual(len(self.events("start")), 3)
+        self.assertEqual(self.requests(SEARCH), [])
+
+    def test_service_that_does_not_start_in_time_is_stopped(self):
+        self.configure(start_delay=30)
+
+        with mock.patch.object(xhs, "START_TIMEOUT", 0.5):
+            err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("没有启动", err)
+        self.assert_all_stopped()
+
+    def test_long_tmpdir_is_replaced_with_a_short_one(self):
+        long_tmp = self.root / ("t" * 60)
+        long_tmp.mkdir()
+        os.environ["TMPDIR"] = str(long_tmp)
+
+        self.run_ok("search", "杭州 攻略")
+
+        tmpdir = self.events("start")[0]["tmpdir"]
+        self.assertLessEqual(len(tmpdir), 50)
+        self.assertFalse(os.path.exists(tmpdir), "短临时目录用完没删")
+
+    def test_short_tmpdir_is_kept(self):
+        os.environ["TMPDIR"] = "/tmp"
+
+        self.run_ok("search", "杭州 攻略")
+
+        self.assertEqual(self.events("start")[0]["tmpdir"], "/tmp")
+
+    def test_service_left_by_an_interrupted_run_is_stopped_next_time(self):
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json", delay=60)
+        interrupted = subprocess.Popen([sys.executable, xhs.__file__, "search", "杭州 攻略"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(interrupted.wait)
+        self.wait_for(lambda: self.requests(SEARCH))
+        interrupted.kill()
+        (leftover,) = self.events("start")
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
+
+        self.run_ok("search", "西湖 游船")
+
+        self.assertIn(leftover["pid"], [e["pid"] for e in self.events("exit")])
+        self.assert_all_stopped()
+
+
+def walk(value):
+    """依次给出 value 里所有的键和值。"""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield k, v
+            yield from walk(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from walk(v)
+
+
+class OutputTest(XhsTestCase):
+    """内容全给，只去掉图片和视频链接、头像、用户 ID，以及笔记本身 xsecToken 以外的 token。"""
+
+    def setUp(self):
+        super().setUp()
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
+        self.reply(DETAIL, "xiaohongshu_detail_hangzhou.json")
+
+    def assert_no_links_or_ids(self, result):
+        keys = {k for k, _ in walk(result)}
+        self.assertEqual(keys & {"userId", "avatar", "cover", "imageList"}, set())
+        self.assertFalse([v for _, v in walk(result) if isinstance(v, str) and "://" in v])
+
+    def test_search_keeps_every_note_with_id_token_title_author_and_counts(self):
+        result = self.run_ok("search", "杭州 攻略", "--sort-by", "最多收藏", "--publish-time", "半年内")
+
+        self.assertEqual(result["count"], 2)
+        note, video = result["feeds"]
+        self.assertEqual((note["id"], note["xsecToken"]), ("6650a1b2c3d4e5f6a7b8c9d0", "ABk1placeholderXsecToken0001="))
+        self.assertEqual(note["noteCard"]["displayTitle"], "杭州3天2晚攻略｜西湖灵隐不踩坑")
+        self.assertEqual(note["noteCard"]["user"]["nickname"], "作者昵称")
+        self.assertEqual(
+            note["noteCard"]["interactInfo"],
+            {"liked": False, "likedCount": "1.7万", "sharedCount": "2345", "commentCount": "512", "collectedCount": "2.1万", "collected": False},
+        )
+        self.assertEqual(video["noteCard"]["video"], {"capa": {"duration": 95}})
+        self.assert_no_links_or_ids(result)
+
+    def test_search_sends_the_keyword_and_filters(self):
+        self.run_ok("search", "杭州 湖滨 杭帮菜 推荐", "--sort-by", "最多收藏", "--publish-time", "半年内")
+        self.run_ok("search", "灵隐寺 攻略")
+
+        bodies = [r["body"] for r in self.requests(SEARCH)]
+        self.assertEqual(
+            bodies,
+            [
+                {"keyword": "杭州 湖滨 杭帮菜 推荐", "filters": {"sort_by": "最多收藏", "publish_time": "半年内"}},
+                {"keyword": "灵隐寺 攻略", "filters": {"sort_by": "综合", "publish_time": "不限"}},
+            ],
+        )
+
+    def test_unknown_filter_value_is_rejected_before_starting_the_service(self):
+        code, _, err = self.cli("search", "灵隐寺", "--publish-time", "一年内")
+
+        self.assertEqual(code, 2)
+        self.assertIn("半年内", err)
+        self.assertEqual(self.events(), [])
+
+    def test_detail_keeps_the_text_counts_and_all_comments(self):
+        result = self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+
+        note = result["note"]
+        self.assertEqual(note["title"], "杭州3天2晚攻略｜西湖灵隐不踩坑")
+        self.assertIn("D2 早上 7 点到灵隐，人少。", note["desc"])
+        self.assertIn("#杭州攻略[话题]#", note["desc"])
+        self.assertEqual((note["type"], note["ipLocation"]), ("normal", "浙江"))
+        self.assertEqual(note["xsecToken"], "ABk1placeholderXsecToken0001=")
+        self.assertEqual(note["interactInfo"]["collectedCount"], "2.1万")
+        first, second = result["comments"]["list"]
+        self.assertEqual((first["content"], first["likeCount"], first["ipLocation"]), ("灵隐要提前一天在小程序预约吗？", "35", "上海"))
+        self.assertEqual(first["userInfo"], {"nickname": "评论者昵称", "nickName": ""})
+        self.assertEqual(first["subComments"][0]["content"], "不用预约，现场买票就行")
+        self.assertEqual(second["content"], "收藏了，下周就去")
+        self.assert_no_links_or_ids(result)
+
+    def test_detail_times_become_beijing_dates(self):
+        result = self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+
+        self.assertEqual(result["note"]["time"], "2025-11-02")  # 1762012800000 是北京时间 11-02 00:00，UTC 还是 11-01
+        comment = result["comments"]["list"][0]
+        self.assertEqual((comment["createTime"], comment["subComments"][0]["createTime"]), ("2025-11-30", "2025-12-01"))
+
+    def test_detail_sends_the_note_id_and_token(self):
+        self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+
+        self.assertEqual(self.requests(DETAIL)[0]["body"], {"feed_id": "6650a1b2c3d4e5f6a7b8c9d0", "xsec_token": "ABk1placeholderXsecToken0001="})
+
+
+class IntervalTest(XhsTestCase):
+    """每次搜索或读详情前，等到距上次访问满 20 到 30 秒（随机）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
+        self.reply(DETAIL, "xiaohongshu_detail_hangzhou.json")
+
+    def test_back_to_back_searches_wait_20_to_30_seconds(self):
+        self.run_ok("search", "杭州 攻略")
+        self.assertEqual(self.waits(), [])
+
+        self.run_ok("search", "西湖 游船")
+        self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+
+        waits = self.waits()
+        self.assertEqual(len(waits), 2)
+        self.assertTrue(all(19 < w <= 30 for w in waits), waits)
+        self.assertNotEqual(waits[0], waits[1], "间隔应是随机的")
+
+    def test_no_wait_when_the_last_access_is_long_ago(self):
+        self.run_ok("search", "杭州 攻略")
+        self.clock.offset += 31
+
+        self.run_ok("search", "西湖 游船")
+
+        self.assertEqual(self.waits(), [])
+
+
+class LockTest(XhsTestCase):
+    """跨进程的锁覆盖等访问间隔、发请求、关服务，几个会话同时用时排队。"""
+
+    def test_a_search_from_another_process_waits_for_the_running_one(self):
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json", delay=1)
+        first = subprocess.Popen([sys.executable, xhs.__file__, "search", "杭州 攻略"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(first.wait)
+        self.wait_for(lambda: self.requests(SEARCH))
+
+        self.run_ok("search", "西湖 游船")
+
+        (first_exit, second_start, *_) = [e for e in self.events() if e["event"] in ("start", "exit")][1:]
+        self.assertEqual((first_exit["event"], second_start["event"]), ("exit", "start"))
+        self.assertEqual(len(self.waits()), 1, "第二次搜索还要等访问间隔")
+
+
+class ErrorTest(XhsTestCase):
+    """报错分未登录、安全验证和其他三类。其他错误按访问间隔重试一次，仍失败就查一次登录状态。"""
+
+    def test_not_logged_in(self):
+        self.reply(SEARCH, "xiaohongshu_search_login_required.json")
+
+        err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("未登录", err)
+        self.assertIn("login", err)
+        self.assertEqual(len(self.requests(SEARCH)), 1)
+        self.assert_all_stopped()
+
+    def test_verification_required(self):
+        self.reply(SEARCH, "xiaohongshu_search_verification.json")
+
+        err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("安全验证", err)
+        self.assertEqual(len(self.requests(SEARCH)), 1)
+
+    def test_other_error_is_retried_once_after_the_interval(self):
+        self.reply(SEARCH, "xiaohongshu_search_timeout.json", "xiaohongshu_search_hangzhou.json")
+
+        self.assertEqual(len(self.run_ok("search", "杭州 攻略")["feeds"]), 2)
+        self.assertEqual(len(self.requests(SEARCH)), 2)
+        self.assertEqual(len(self.waits()), 1)
+        self.assertEqual(self.requests(STATUS), [])
+
+    def test_other_error_twice_and_logged_out_means_not_logged_in(self):
+        self.reply(SEARCH, "xiaohongshu_search_timeout.json")
+        self.reply(STATUS, "xiaohongshu_login_status_logged_out.json")
+
+        err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("未登录", err)
+        self.assertEqual((len(self.requests(SEARCH)), len(self.requests(STATUS))), (2, 1))
+        self.assert_all_stopped()
+
+    def test_other_error_twice_while_logged_in_is_unknown(self):
+        self.reply(DETAIL, "xiaohongshu_detail_unavailable.json")
+        self.reply(STATUS, "xiaohongshu_login_status_logged_in.json")
+
+        err = self.run_error("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+
+        self.assertIn("当前笔记暂时无法浏览", err)
+        self.assertIn("原因不明", err)
+        self.assertEqual((len(self.requests(DETAIL)), len(self.requests(STATUS))), (2, 1))
+
+    def test_detail_cannot_tell_login_errors_apart(self):
+        self.reply(DETAIL, "xiaohongshu_search_login_required.json", "xiaohongshu_detail_hangzhou.json")
+
+        self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+
+        self.assertEqual(len(self.requests(DETAIL)), 2)
+
+    def test_a_hung_request_is_stopped_and_counts_as_other_error(self):
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json", delay=60)
+        self.reply(STATUS, "xiaohongshu_login_status_logged_in.json")
+
+        with mock.patch.object(xhs, "REQUEST_TIMEOUT", 0.5):
+            err = self.run_error("search", "杭州 攻略")
+
+        self.assertIn("超过 0.5 秒没有返回", err)
+        self.assertEqual(len(self.requests(SEARCH)), 2)
+        self.assert_all_stopped()
+
+
+@live_xhs
+class LiveTest(unittest.TestCase):
+    """要事先装好并登录。两次查询之间按访问间隔等 20 到 30 秒。"""
+
+    def test_search_then_read_the_first_note(self):
+        code, out, err = run_cli(xhs, "search", "杭州 攻略")
+        self.assertEqual(code, 0, err)
+        note = json.loads(out)["feeds"][0]
+        self.assertTrue(note["id"] and note["xsecToken"] and note["noteCard"]["displayTitle"])
+        self.assertIn("collectedCount", note["noteCard"]["interactInfo"])
+
+        code, out, err = run_cli(xhs, "detail", note["id"], "--xsec-token", note["xsecToken"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["note"]["desc"])
+        self.assertRegex(result["note"]["time"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIsInstance(result["comments"]["list"], list)
+
+
+if __name__ == "__main__":
+    unittest.main()

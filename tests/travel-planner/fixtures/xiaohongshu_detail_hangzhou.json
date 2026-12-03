@@ -1,0 +1,104 @@
+{
+  "success": true,
+  "data": {
+    "feed_id": "6650a1b2c3d4e5f6a7b8c9d0",
+    "data": {
+      "note": {
+        "noteId": "6650a1b2c3d4e5f6a7b8c9d0",
+        "xsecToken": "ABk1placeholderXsecToken0001=",
+        "title": "杭州3天2晚攻略｜西湖灵隐不踩坑",
+        "desc": "D1 湖滨步行街→断桥→白堤，傍晚去雷峰塔看日落。\nD2 早上 7 点到灵隐，人少。\n#杭州旅游[话题]# #杭州攻略[话题]#",
+        "type": "normal",
+        "time": 1762012800000,
+        "ipLocation": "浙江",
+        "user": {
+          "userId": "placeholder-user-id",
+          "nickname": "作者昵称",
+          "nickName": "作者昵称",
+          "avatar": "https://sns-avatar-qc.xhscdn.com/avatar/placeholder.jpg"
+        },
+        "interactInfo": {
+          "liked": false,
+          "likedCount": "1.7万",
+          "sharedCount": "2345",
+          "commentCount": "512",
+          "collectedCount": "2.1万",
+          "collected": false
+        },
+        "imageList": [
+          {
+            "width": 1080,
+            "height": 1440,
+            "urlDefault": "http://sns-webpic-qc.xhscdn.com/placeholder/3/default.jpg",
+            "urlPre": "http://sns-webpic-qc.xhscdn.com/placeholder/3/pre.jpg",
+            "livePhoto": false
+          }
+        ]
+      },
+      "comments": {
+        "list": [
+          {
+            "id": "6651c3d4e5f6a7b8c9d0e1f2",
+            "noteId": "6650a1b2c3d4e5f6a7b8c9d0",
+            "content": "灵隐要提前一天在小程序预约吗？",
+            "likeCount": "35",
+            "createTime": 1764460800000,
+            "ipLocation": "上海",
+            "liked": false,
+            "userInfo": {
+              "userId": "placeholder-user-id",
+              "nickname": "评论者昵称",
+              "nickName": "",
+              "avatar": "https://sns-avatar-qc.xhscdn.com/avatar/placeholder.jpg"
+            },
+            "subCommentCount": "1",
+            "subComments": [
+              {
+                "id": "6651d4e5f6a7b8c9d0e1f2a3",
+                "noteId": "6650a1b2c3d4e5f6a7b8c9d0",
+                "content": "不用预约，现场买票就行",
+                "likeCount": "12",
+                "createTime": 1764547200000,
+                "ipLocation": "浙江",
+                "liked": false,
+                "userInfo": {
+                  "userId": "placeholder-user-id",
+                  "nickname": "评论者昵称",
+                  "nickName": "",
+                  "avatar": "https://sns-avatar-qc.xhscdn.com/avatar/placeholder.jpg"
+                },
+                "subCommentCount": "0",
+                "subComments": [],
+                "showTags": []
+              }
+            ],
+            "showTags": [
+              "热评"
+            ]
+          },
+          {
+            "id": "6651e5f6a7b8c9d0e1f2a3b4",
+            "noteId": "6650a1b2c3d4e5f6a7b8c9d0",
+            "content": "收藏了，下周就去",
+            "likeCount": "3",
+            "createTime": 1764547200000,
+            "ipLocation": "江苏",
+            "liked": false,
+            "userInfo": {
+              "userId": "placeholder-user-id",
+              "nickname": "评论者昵称",
+              "nickName": "",
+              "avatar": "https://sns-avatar-qc.xhscdn.com/avatar/placeholder.jpg"
+            },
+            "subCommentCount": "0",
+            "subComments": [],
+            "showTags": []
+          }
+        ],
+        "cursor": "6651e5f6a7b8c9d0e1f2a3b4",
+        "hasMore": true
+      }
+    }
+  },
+  "message": "获取Feed详情成功"
+}

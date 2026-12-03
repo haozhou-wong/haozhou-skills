@@ -18,8 +18,13 @@ KEYS = {
 VERSIONS = {  # npm 包名或 xiaohongshu-mcp → 版本
     "@fly-ai/flyai-cli": "1.0.16",
     "@meituan-travel/ht-ai": "0.0.6",
+    "xiaohongshu-mcp": "v2.8.0",
 }
-SHA256: dict[str, str] = {}  # xiaohongshu-mcp 各平台的二进制 → SHA256，取自发布页
+SHA256 = {  # xiaohongshu-mcp 各平台的二进制 → SHA256，取自发布页
+    "xiaohongshu-mcp-darwin-arm64": "0153025d0c3b05d51e93f8d281fd05bbcc4c63727a9ff54f174c2449b674384b",
+    "xiaohongshu-mcp-linux-amd64": "6bdf39856c42afa0c60c226b82441817ec49511579ba7bbe3a87b164cb3d9cdd",
+    "xiaohongshu-mcp-windows-amd64.exe": "b687e45f5368c419b8657f93e3247bbec49cd6b11a71c6629b128365f53e54b2",
+}
 
 
 def config_dir() -> pathlib.Path:
