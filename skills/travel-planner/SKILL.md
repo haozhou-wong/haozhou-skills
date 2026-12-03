@@ -60,3 +60,4 @@ key 和小红书的登录态放在配置目录 `~/.config/travel-planner/`（设
 
 - 规划，包括出发前修改旅行档案：读 `references/planning.md`。
 - 行程中调整：读 `references/replanning.md`。
+- 行后复盘，包括补材料和同步账单的修改：读 `references/review.md`。
