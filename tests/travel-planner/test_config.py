@@ -66,6 +66,22 @@ class ConfigDirTest(CliTestCase):
 
         self.assertEqual(config.config_dir(), self.config_home / ".config" / "travel-planner")
 
+    def test_existing_dir_open_to_others_is_tightened(self):
+        self.write_env("AMAP_API_KEY=amap-file\n")
+        path = self.config_home / "travel-planner"
+        path.chmod(0o775)
+
+        self.assertEqual(config.key("AMAP_API_KEY"), "amap-file")
+
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+
+    def test_reading_keys_does_not_create_the_dir(self):
+        self.assertEqual(config.key("AMAP_API_KEY"), "")
+        with self.assertRaises(config.MissingKey):
+            config.require_key("AMAP_API_KEY")
+
+        self.assertFalse((self.config_home / "travel-planner").exists())
+
 
 class MissingKeyTest(CliTestCase):
     def test_require_key_returns_the_value(self):

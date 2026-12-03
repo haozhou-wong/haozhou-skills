@@ -27,16 +27,22 @@ SHA256 = {  # xiaohongshu-mcp 各平台的二进制 → SHA256，取自发布页
 }
 
 
-def config_dir() -> pathlib.Path:
-    """$XDG_CONFIG_HOME/travel-planner，未设置时为 ~/.config/travel-planner。不存在时建立，只有本人可访问。"""
+def config_dir(create: bool = True) -> pathlib.Path:
+    """$XDG_CONFIG_HOME/travel-planner，未设置时为 ~/.config/travel-planner。
+
+    只有本人可访问：create 为真时不存在就建立，已存在而权限比 700 宽时收紧。
+    """
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     path = pathlib.Path(base) / "travel-planner"
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_dir() and path.stat().st_mode & 0o077:
+        path.chmod(0o700)
     return path
 
 
 def env_file() -> pathlib.Path:
-    return config_dir() / ".env"
+    return config_dir(create=False) / ".env"  # 只读 key 时不建目录
 
 
 def read_env() -> dict:
