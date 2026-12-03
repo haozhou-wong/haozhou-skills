@@ -554,13 +554,15 @@ class ErrorTest(XhsTestCase):
         self.assert_all_stopped()
 
     def test_notes_without_id_or_token_are_reported(self):
-        note = {"modelType": "note", "noteCard": {"displayTitle": "杭州攻略", "user": {"nickname": "某用户"}}}
-        (self.root / "no_ids.json").write_text(json.dumps({"success": True, "data": {"feeds": [note], "count": 1}}, ensure_ascii=False))
-        self.reply(SEARCH, str(self.root / "no_ids.json"))
+        for ids in ({}, {"id": "", "xsecToken": "ABplaceholderXsecToken0001="}, {"id": "6a929e60000000001f01df94", "xsecToken": ""}):
+            with self.subTest(ids):
+                note = {"modelType": "note", **ids, "noteCard": {"displayTitle": "杭州攻略", "user": {"nickname": "某用户"}}}
+                (self.root / "no_ids.json").write_text(json.dumps({"success": True, "data": {"feeds": [note], "count": 1}}, ensure_ascii=False))
+                self.reply(SEARCH, str(self.root / "no_ids.json"))
 
-        err = self.run_error("search", "杭州 攻略")
+                err = self.run_error("search", "杭州 攻略")
 
-        self.assertIn("小红书返回的内容格式不对", err)
+                self.assertIn("小红书返回的内容格式不对", err)
 
     def test_note_without_text_is_reported(self):
         reply = json.loads(fixture("xiaohongshu_detail_hangzhou.json"))

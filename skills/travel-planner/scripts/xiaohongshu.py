@@ -362,7 +362,7 @@ def search(args) -> dict:
     body = {"keyword": args.keyword, "filters": {"sort_by": args.sort_by, "publish_time": args.publish_time}}
     data = read(SEARCH, body)
     feeds = data["feeds"]
-    if not (isinstance(feeds, list) and all(isinstance(feed.get("id"), str) and isinstance(feed.get("xsecToken"), str) for feed in feeds)):
+    if not (isinstance(feeds, list) and all(isinstance(feed.get(key), str) and feed[key] for feed in feeds for key in ("id", "xsecToken"))):
         raise SourceError("小红书返回的内容格式不对，笔记没有 id 或 xsecToken，可能是 xiaohongshu-mcp 的接口改了")
     for feed in feeds:
         feed["noteCard"].pop("cover", None)
