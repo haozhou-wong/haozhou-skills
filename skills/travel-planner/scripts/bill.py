@@ -46,15 +46,21 @@ def number(value: Fraction) -> int | float:
     return int(value) if value.denominator == 1 else float(value)
 
 
+def cents(value: Fraction) -> Fraction:
+    """保留到分，正好半分时远离 0 进位，和 Excel 的 ROUND 一致。Python 的 round 是五成双，不能用。"""
+    whole = math.floor(abs(value) * 100 + Fraction(1, 2))
+    return Fraction(whole if value >= 0 else -whole, 100)
+
+
 def yuan(value: Fraction) -> int | float:
     """输出给 agent 的金额，保留到分。"""
-    return number(Fraction(round(value, 2)))
+    return number(cents(value))
 
 
 def transfer(name: str, balance: Fraction) -> str:
     """同伴按差额（已付减应付）和本人结算，谁付给谁。和分摊表里转账一列的公式一致。"""
-    cents = round(balance, 2)
-    return f"{name} → {ME}" if cents < 0 else f"{ME} → {name}" if cents > 0 else f"{name} 无需转账"
+    due = cents(balance)
+    return f"{name} → {ME}" if due < 0 else f"{ME} → {name}" if due > 0 else f"{name} 无需转账"
 
 
 def validate(data) -> list[str]:
@@ -197,7 +203,7 @@ def report(data: dict) -> dict:
             {"同行人": name, "已付": yuan(paid[name]), "应付": yuan(owed[name]), "差额": yuan(balance[name])} for name in paid
         ]
         result["转账"] = [
-            f"{transfer(name, value)} {float(abs(value)):,.2f} 元" for name, value in balance.items() if name != ME and round(value, 2)
+            f"{transfer(name, value)} {float(abs(cents(value))):,.2f} 元" for name, value in balance.items() if name != ME and cents(value)
         ] or ["无需转账"]
     return result
 

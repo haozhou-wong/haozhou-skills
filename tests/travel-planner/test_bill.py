@@ -19,6 +19,15 @@ bill = load_script("bill")
 
 HANGZHOU = json.loads(fixture("bill_hangzhou.json"))
 XIAN = json.loads(fixture("bill_xian_aa.json"))
+# 本人付了两笔，各和一位同伴两人均摊，摊到的数正好是半分
+HALF_CENT = {
+    **XIAN,
+    "标题": "西安 3 日游 账单（半分）",
+    "明细": [
+        {**XIAN["明细"][3], "金额": 10.01, "付款人": "本人", "分摊": ["本人", "老周"]},
+        {**XIAN["明细"][6], "金额": 0.01, "付款人": "本人", "分摊": ["本人", "小林"]},
+    ],
+}
 
 
 class BillTestCase(unittest.TestCase):
@@ -248,6 +257,16 @@ class SplitTest(BillTestCase):
 
                 self.assertEqual(out["转账"], expected)
 
+    def test_half_a_cent_rounds_up_like_excel(self):
+        _, out, _, _ = self.write(HALF_CENT)
+
+        # 老周摊 10.01 的一半 5.005，小林摊 0.01 的一半 0.005，正好半分时 Excel 的 ROUND 远离 0 进位
+        self.assertEqual(
+            [[person["应付"], person["差额"]] for person in out["分摊"]], [[5.01, 5.01], [5.01, -5.01], [0.01, -0.01]]
+        )
+        self.assertEqual(out["转账"], ["老周 → 本人 5.01 元", "小林 → 本人 0.01 元"])
+        self.assertEqual(out["人均"]["实际"], 3.34)
+
     def test_no_transfer_when_everyone_paid_their_share(self):
         data = {**XIAN, "明细": [{**row, "付款人": "本人", "分摊": ["本人"]} for row in XIAN["明细"]]}
 
@@ -322,7 +341,7 @@ class LibreOfficeTest(BillTestCase):
         book = xlsxwriter.Workbook(str(guard))
         book.add_worksheet().write_formula("A1", "=1+1", None, 0)  # 故意写错的计算结果
         book.close()
-        bills = [self.generate(HANGZHOU, "杭州.xlsx"), self.generate(XIAN, "西安.xlsx")]
+        bills = [self.generate(HANGZHOU, "杭州.xlsx"), self.generate(XIAN, "西安.xlsx"), self.generate(HALF_CENT, "半分.xlsx")]
 
         *recalculated, guard_after = self.recalculate(*bills, guard)
 
