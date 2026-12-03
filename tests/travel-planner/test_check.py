@@ -130,6 +130,9 @@ class BudgetTest(CheckTestCase):
     def test_total_differs_from_items(self):
         self.assert_one_fail(broken("| 1,414 | 707 × 2", "| 1,404 | 707 × 2"), "5,680", "5,670")
 
+    def test_total_without_digits(self):
+        self.assert_one_fail(broken("总计 5,680 元，2 人", "总计 , 元，2 人"), "总计 X 元")
+
     def test_item_without_basis(self):
         text = broken("打车 11 段 | 12-19 至 12-21 | 300 | 估算 |", "打车 11 段 | 12-19 至 12-21 | 300 |  |")
 

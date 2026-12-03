@@ -19,7 +19,7 @@ REVIEW = "行后复盘"
 TRIP = re.compile(r"- 出行日期：(\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2})")
 WEEKDAYS = "一二三四五六日"
 QUERIED = re.compile(r"\d{2}-\d{2}( \d{2}:\d{2})? 重?查")
-TOTAL = re.compile(r"总计 ([\d,]+(?:\.\d+)?) 元")
+TOTAL = re.compile(r"总计 (\d[\d,]*(?:\.\d+)?) 元")
 # 模板和草稿里常见的占位写法，<目的地> 这类尖括号里只有汉字的也算
 PLACEHOLDER = re.compile(r"TODO|TBD|XXX|待填|待补|\{\{|【[^】]*】|<[\u4e00-\u9fff]+>")
 
