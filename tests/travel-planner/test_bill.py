@@ -515,6 +515,16 @@ class ReadTest(BillTestCase):
         self.assertIn("=D10*0.5", err)
         self.assertIn("改成金额", err)
 
+    def test_share_amounts_finer_than_a_cent_ask_the_user_to_fix_them(self):
+        path = self.generate(XIAN)
+        edit_detail(path, I10=79.334, J10=79.333, K10=79.333)  # 烧烤 238 元，用户按三分之一填到了厘
+
+        code, out, err = run_cli(bill, "read", str(path))
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("第 10 行", err)
+        self.assertIn("到分", err)
+
     def test_reports_files_it_cannot_read(self):
         other = self.folder / "别的表.xlsx"
         openpyxl.Workbook().save(other)

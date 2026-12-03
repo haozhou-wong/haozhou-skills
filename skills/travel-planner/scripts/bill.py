@@ -400,6 +400,8 @@ def read(args) -> dict:
                         if not is_amount(saved_shares[name]):
                             raise BillError(f"明细表第 {r} 行“{name}”的分摊是公式 {share}，账单里没存它算出的金额，请用户在 Excel 里把这一格改成金额")
                         owe[name] = saved_shares[name]
+                    if name not in equal and is_amount(owe[name]) and not whole_cents(owe[name]):
+                        raise BillError(f"明细表第 {r} 行“{name}”的分摊是 {owe[name]}，不是整分，请用户在 Excel 里把这一格改成到分的金额")
                 row["分摊"] = owe
         data["明细"].append(row)
     data["指纹"] = fingerprint(content)
