@@ -118,6 +118,18 @@ class SourcesTest(CheckTestCase):
 
         self.assert_one_fail(text, f"第 {line_of(text, '- 火车：')} 行", "查询日期")
 
+    def test_source_with_an_impossible_date(self):
+        for date in ("99-99 查", "02-30 查", "12-20 25:30 重查"):
+            with self.subTest(date):
+                text = broken("- 火车：飞猪，12-01 查。", f"- 火车：飞猪，{date}。")
+
+                self.assert_one_fail(text, f"第 {line_of(text, '- 火车：')} 行", "查询日期")
+
+    def test_source_written_without_a_list_marker(self):
+        text = broken("- 火车：飞猪，12-01 查。", "火车：飞猪。")
+
+        self.assert_one_fail(text, f"第 {line_of(text, '火车：飞猪')} 行", "查询日期")
+
     def test_recheck_during_trip_counts_as_query_date(self):
         text = broken("- 天气：和风，12-12 查。第 2 天 12-20 07:30 重查。", "- 天气：和风，12-20 07:30 重查。")
 

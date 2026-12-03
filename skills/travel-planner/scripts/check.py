@@ -18,7 +18,7 @@ SECTIONS = ["出行需求", "行程总览", "行前准备", "每日行程", "预
 REVIEW = "行后复盘"
 TRIP = re.compile(r"- 出行日期：(\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2})")
 WEEKDAYS = "一二三四五六日"
-QUERIED = re.compile(r"\d{2}-\d{2}( \d{2}:\d{2})? 重?查")
+QUERIED = re.compile(r"(\d{2}-\d{2})( \d{2}:\d{2})? 重?查")
 TOTAL = re.compile(r"总计 (\d[\d,]*(?:\.\d+)?) 元")
 # 模板和草稿里常见的占位写法，<目的地> 这类尖括号里只有汉字的也算
 PLACEHOLDER = re.compile(r"TODO|TBD|XXX|待填|待补|\{\{|【[^】]*】|<[\u4e00-\u9fff]+>")
@@ -99,11 +99,22 @@ def check_day_labels(doc: Dossier) -> list[str]:
     return fails
 
 
+def queried(line: str) -> bool:
+    """这一行有能解析的查询日期。"""
+    for match in QUERIED.finditer(line):
+        try:
+            dt.datetime.strptime(f"2000-{match[1]}{match[2] or ' 00:00'}", "%Y-%m-%d %H:%M")  # 2000 年是闰年，02-29 也算
+            return True
+        except ValueError:
+            pass
+    return False
+
+
 def check_sources(doc: Dossier) -> list[str]:
     return [
         f"第 {number} 行：数据来源缺少查询日期，写成“12-01 查”，行程中重查写成“12-20 07:30 重查”"
         for number, line in doc.sections.get("数据来源", [])
-        if line.lstrip().startswith("- ") and not QUERIED.search(line)
+        if line.strip() and not queried(line)
     ]
 
 
