@@ -172,7 +172,7 @@ MEITUAN_HT_TOKEN=<美团的 Token>
 
 设置了 `XDG_CONFIG_HOME` 时，文件位置是 `$XDG_CONFIG_HOME/travel-planner/.env`。同名环境变量仍然有效，并且优先于文件。
 
-小红书不用 key，通过 [xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) 读取，只支持 Apple 芯片的 macOS 和 x64 的 Windows、Linux。第一次用到小红书时，agent 会先告诉你下载量，再运行脚本的 `install` 自动下载：xiaohongshu-mcp 的二进制和它自带的浏览器共约 165 MB（Windows 约 210 MB），解压后占约 730 MB。需要登录时，agent 会在回复里同时给出登录链接和文字二维码，在手机上打开链接点确认，或用小红书 App 扫码，都能登录。电脑浏览器里登录的小红书网页版会被顶掉，手机 App 不受影响。
+小红书不用 key，通过 [xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) 读取，只支持 Apple 芯片的 macOS 和 x64 的 Windows、Linux。第一次用到小红书时，agent 会先告诉你下载量，再运行脚本的 `install` 自动下载：xiaohongshu-mcp 的二进制和它自带的浏览器共约 165 MB（Windows 约 210 MB），解压后占约 730 MB。需要登录时，agent 会在回复里同时给出登录链接和文字二维码。实测用小红书 App 扫码可以登录，在手机上打开登录链接点确认的方式还没有验证过。电脑浏览器里登录的小红书网页版会被顶掉，手机 App 不受影响。
 
 已知限制：扫码确认后，小红书有时会再要求一次设备验证，这种情况脚本处理不了，登录不会成功，只能稍后重试。
 
