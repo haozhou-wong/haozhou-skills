@@ -151,6 +151,9 @@ class InvalidInputTest(BillTestCase):
             "文字字段不是文字": (row(0, 项目=123), "明细第 1 笔", "项目"),
             "分摊不是名字列表": (row(3, 分摊="本人"), "明细第 4 笔", "分摊"),
             "分摊里有重名": (row(3, 分摊=["本人", "本人"]), "明细第 4 笔", "分摊"),
+            "分摊的金额之和不等于金额": (row(8, 分摊={"本人": 158, "老周": 70}), "明细第 9 笔", "238"),
+            "分摊的金额不是数字": (row(8, 分摊={"本人": 158, "老周": "=D10*0.4"}), "明细第 9 笔", "=D10*0.4"),
+            "分摊的金额给了别人": (row(8, 分摊={"本人": 158, "小王": 80}), "明细第 9 笔", "小王"),
             "同行人有重名": ({**XIAN, "同行人": ["本人", "老周", "老周"]}, "同行人", "老周"),
             "同行人不是列表": ({**XIAN, "同行人": "本人、老周、小林"}, "同行人"),
             "预算不是对象": ({**HANGZHOU, "预算": [2606, 300, 1414, 800, 260, 300]}, "预算"),
@@ -320,7 +323,10 @@ class ReadTest(BillTestCase):
         return json.loads(out)
 
     def test_reads_back_what_was_written(self):
-        for data in (HANGZHOU, XIAN):
+        uneven = json.loads(json.dumps(XIAN))
+        uneven["标题"] = "西安 3 日游 账单（不均摊）"
+        uneven["明细"][8]["分摊"] = {"本人": 158, "老周": 80}  # 烧烤
+        for data in (HANGZHOU, XIAN, uneven):
             with self.subTest(data["标题"]):
                 self.assertEqual(self.read(self.generate(data, f"{data['标题']}.xlsx")), data)
 
@@ -357,6 +363,22 @@ class ReadTest(BillTestCase):
         self.assertEqual(details[8]["付款人"], "老周")
         self.assertEqual(details[8]["分摊"], ["本人", "老周"])
         self.assertEqual(details[14], {"日期": "10-03", "类别": "其他", "项目": "矿泉水", "金额": 9, "来源": "口述", "付款人": "小林"})
+
+    def test_keeps_share_amounts_typed_by_the_user(self):
+        path = self.generate(XIAN)
+        book = openpyxl.load_workbook(path)
+        detail = book["明细"]
+        detail["I10"], detail["J10"], detail["K10"] = 158, 80, 0  # 烧烤 238 元不均摊，小林没吃
+        book.save(path)
+
+        data = self.read(path)
+        _, out, _, _ = self.write(data, "--overwrite", name=path.name)
+
+        self.assertEqual(data["明细"][8]["分摊"], {"本人": 158, "老周": 80})
+        self.assertEqual(rows(openpyxl.load_workbook(path)["明细"])[9][7:], ["本人", 158, 80, 0])
+        # 烧烤以外的 6047 元三人均摊，本人另有水晶饼 128 元，小林另有冰箱贴 66 元
+        self.assertEqual([person["应付"] for person in out["分摊"]], [2301.67, 2095.67, 2081.67])
+        self.assertEqual(self.read(path)["明细"][8]["分摊"], {"本人": 158, "老周": 80})
 
     def test_reports_files_it_cannot_read(self):
         other = self.folder / "别的表.xlsx"
