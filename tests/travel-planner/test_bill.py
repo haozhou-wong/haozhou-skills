@@ -75,7 +75,7 @@ class WriteTest(BillTestCase):
         values = rows(openpyxl.load_workbook(path, data_only=True)["汇总"])
 
         self.assertEqual(formulas[0][0], "杭州 3 日游 账单")
-        self.assertEqual(formulas[1][0], "出行日期 2026-12-19 至 2026-12-21，2 人，12-22 整理。")
+        self.assertEqual(formulas[1][0], "出行日期 2026-12-19 至 2026-12-21，2 人，12-22 生成。")
         self.assertEqual(formulas[3], ["类别", "预算（元）", "实际（元）", "差额（元）", "原因"])
         self.assertEqual(
             formulas[5],
@@ -113,7 +113,7 @@ class WriteTest(BillTestCase):
     def test_existing_bill_is_replaced_only_with_overwrite(self):
         path = self.generate(HANGZHOU)
         before = path.read_bytes()
-        changed = {**HANGZHOU, "整理日期": "12-25"}
+        changed = {**HANGZHOU, "生成日期": "12-25"}
 
         code, out, err, _ = self.write(changed)
 
@@ -125,7 +125,7 @@ class WriteTest(BillTestCase):
         code, _, err, _ = self.write(changed, "--overwrite")
 
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("12-25 整理", openpyxl.load_workbook(path)["汇总"]["A2"].value)
+        self.assertIn("12-25 生成", openpyxl.load_workbook(path)["汇总"]["A2"].value)
         self.assertEqual([p.name for p in self.folder.iterdir()], ["账单.xlsx"])
 
 
@@ -437,7 +437,7 @@ class ReadTest(BillTestCase):
         openpyxl.Workbook().save(other)
         edited = self.generate(HANGZHOU)
         book = openpyxl.load_workbook(edited)
-        book["汇总"]["A2"] = "12-22 整理"
+        book["汇总"]["A2"] = "12-22 生成"
         book.save(edited)
         cases = {
             "不存在": (self.folder / "没有.xlsx", "没有.xlsx"),

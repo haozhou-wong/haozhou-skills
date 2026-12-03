@@ -24,8 +24,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 from xlsxwriter.utility import xl_col_to_name
 
 CATEGORIES = ["大交通", "市内交通", "住宿", "餐饮", "门票", "其他"]
-INFO = re.compile(r"出行日期 (.+)，(\d+) 人，(.+) 整理。")  # 汇总表第 2 行
-TOP = ["标题", "出行日期", "人数", "整理日期", "预算", "明细"]  # 交换格式里必填的键
+INFO = re.compile(r"出行日期 (.+)，(\d+) 人，(.+) 生成。")  # 汇总表第 2 行
+TOP = ["标题", "出行日期", "人数", "生成日期", "预算", "明细"]  # 交换格式里必填的键
 DETAIL = ["日期", "类别", "项目", "金额", "时间", "来源", "备注"]  # 明细的字段，表头里金额写作“金额（元）”
 REQUIRED = ["日期", "类别", "项目", "金额", "来源"]
 FIRST = 5  # 汇总表里第一个类别所在的行，从 1 数起
@@ -69,7 +69,7 @@ def validate(data) -> list[str]:
         return ["应为一个 JSON 对象"]
     problems = [f"缺少 {key}" for key in TOP if key not in data]
     problems += [f"多出了 {key}" for key in data if key not in TOP + ["原因", "同行人"]]
-    problems += [f"{key}应为文字" for key in ("标题", "出行日期", "整理日期") if key in data and not isinstance(data[key], str)]
+    problems += [f"{key}应为文字" for key in ("标题", "出行日期", "生成日期") if key in data and not isinstance(data[key], str)]
     shapes = {"预算": dict, "原因": dict, "明细": list, "同行人": list}
     wrong = [f"{key}应为 JSON {'对象' if kind is dict else '数组'}" for key, kind in shapes.items() if not isinstance(data.get(key, kind()), kind)]
     if wrong:
@@ -222,7 +222,7 @@ def build(data: dict, filename: str):
 
     summary = book.add_worksheet("汇总")
     summary.write_string(0, 0, data["标题"], book.add_format({"bold": True, "font_size": 14}))
-    summary.write_string(1, 0, f"出行日期 {data['出行日期']}，{people} 人，{data['整理日期']} 整理。")
+    summary.write_string(1, 0, f"出行日期 {data['出行日期']}，{people} 人，{data['生成日期']} 生成。")
     summary.write_row(3, 0, ["类别", "预算（元）", "实际（元）", "差额（元）", "原因"], head)
     for i, cat in enumerate(CATEGORIES):
         r = FIRST + i
@@ -310,8 +310,8 @@ def read(args) -> dict:
     summary, detail = book["汇总"], book["明细"]
     match = INFO.fullmatch(str(summary["A2"].value))
     if not match:
-        raise BillError(f"汇总表 A2 应写成“出行日期 2026-12-19 至 2026-12-21，2 人，12-22 整理。”，现在是“{summary['A2'].value}”")
-    data = {"标题": summary["A1"].value, "出行日期": match[1], "人数": int(match[2]), "整理日期": match[3]}
+        raise BillError(f"汇总表 A2 应写成“出行日期 2026-12-19 至 2026-12-21，2 人，12-22 生成。”，现在是“{summary['A2'].value}”")
+    data = {"标题": summary["A1"].value, "出行日期": match[1], "人数": int(match[2]), "生成日期": match[3]}
     data["预算"], data["原因"] = {}, {}
     for cells in summary.iter_rows(min_col=1, max_col=5, values_only=True):
         if cells[0] in CATEGORIES:
@@ -360,13 +360,14 @@ def totals(args) -> dict:
 FORMAT = """\
 明细的交换格式：write 从标准输入读一个 JSON 对象，read 输出同样格式的对象，加上新的几笔后可以直接交给 write。
 
-{"标题": "杭州 3 日游 账单", "出行日期": "2026-12-19 至 2026-12-21", "人数": 2, "整理日期": "12-22",
+{"标题": "杭州 3 日游 账单", "出行日期": "2026-12-19 至 2026-12-21", "人数": 2, "生成日期": "12-22",
  "预算": {"大交通": 2606, "市内交通": 300, "住宿": 1414, "餐饮": 800, "门票": 260, "其他": 300},
  "原因": {"餐饮": "楼外楼点了 4 个菜，人均 210 元"},
  "明细": [{"日期": "12-19", "类别": "住宿", "项目": "浙江省人民大会堂宾馆，双床房含早 2 晚", "金额": 1414,
            "时间": "2026-12-02 21:15", "来源": "支付宝账单", "备注": "入住 12-19，退房 12-21"}]}
 
-- 标题、出行日期、人数、整理日期：写进汇总表的前两行。出行日期照抄旅行档案，人数用来算人均。
+- 标题、出行日期、人数、生成日期：写进汇总表的前两行。出行日期照抄旅行档案，人数用来算人均，
+  生成日期写当天 MM-DD。read 读出的是上次生成的日期，重新生成前改成当天。
 - 预算：6 个类别都要写，取自旅行档案的预算明细，没有预算的写 0。
 - 原因：各类别实际和预算差多少的原因，没有原因的类别不写。
 - 明细：一笔一行，表里按这个顺序排。日期写使用日 MM-DD，类别是 6 类之一，金额的单位是元，
