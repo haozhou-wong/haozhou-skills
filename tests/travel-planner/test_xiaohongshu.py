@@ -3,21 +3,24 @@
 服务用 fake_xiaohongshu_mcp.py 冒充，经 install 装成真二进制，测试用真进程起停它。
 """
 
+import base64
 import hashlib
 import io
 import json
 import os
 import pathlib
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 import urllib.request
+import zlib
 from unittest import mock
 
-from harness import HERE, config, live_xhs, load_script, run_cli
+from harness import HERE, config, fixture, live_xhs, load_script, run_cli
 
 xhs = load_script("xiaohongshu")
 
@@ -27,7 +30,7 @@ real_time, real_sleep = time.time, time.sleep
 
 
 class Clock:
-    """time.time 加上已“睡过”的秒数。sleep 只真睡一小会儿，让等进程、等端口的轮询照常推进。"""
+    """1 秒以上的 sleep（等访问间隔）不真睡，只把 time.time 往后拨。轮询用的短 sleep 照常真睡，和别的进程对得上时间。"""
 
     def __init__(self):
         self.offset = 0.0
@@ -38,8 +41,10 @@ class Clock:
 
     def sleep(self, seconds):
         self.sleeps.append(seconds)
-        self.offset += seconds
-        real_sleep(min(seconds, 0.01))
+        if seconds >= 1:
+            self.offset += seconds
+        else:
+            real_sleep(seconds)
 
 
 def release(asset, body):
@@ -55,7 +60,7 @@ def release(asset, body):
 
 
 class XhsTestCase(unittest.TestCase):
-    """配置目录和数据目录换成临时目录，装好假的 xiaohongshu-mcp，替换时钟。"""
+    """配置目录、数据目录和 TMPDIR 换成临时目录，装好假的 xiaohongshu-mcp，替换时钟。结束前等所有服务关掉。"""
 
     asset = "xiaohongshu-mcp-linux-amd64"
     install = True
@@ -64,6 +69,7 @@ class XhsTestCase(unittest.TestCase):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.root = pathlib.Path(root.name)
+        (self.root / "tmp").mkdir()
         self.settings = {"events": str(self.root / "events.jsonl"), "fixtures": str(HERE / "fixtures")}
         self.clock = Clock()
         patches = [
@@ -73,6 +79,7 @@ class XhsTestCase(unittest.TestCase):
                     "XDG_CONFIG_HOME": str(self.root / "config"),
                     "XDG_DATA_HOME": str(self.root / "data"),
                     "FAKE_XHS": str(self.root / "fake.json"),
+                    "TMPDIR": str(self.root / "tmp"),
                 },
             ),
             mock.patch("time.time", self.clock.time),
@@ -82,6 +89,7 @@ class XhsTestCase(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.configure()
+        self.addCleanup(self.wait_for, self.all_stopped, 20)
         if self.install:
             self.run_ok("install", sha256=hashlib.sha256(FAKE).hexdigest())
             self.events_path().unlink()
@@ -121,10 +129,11 @@ class XhsTestCase(unittest.TestCase):
     def requests(self, path):
         return [e for e in self.events("request") if e["path"] == path]
 
+    def all_stopped(self):
+        return {e["pid"] for e in self.events("start")} <= {e["pid"] for e in self.events("exit")}
+
     def assert_all_stopped(self):
-        started = {e["pid"] for e in self.events("start")}
-        stopped = {e["pid"] for e in self.events("exit")}
-        self.assertEqual(started - stopped, set(), "有服务没关")
+        self.assertTrue(self.all_stopped(), "有服务没关")
 
     def waits(self):
         """脚本等访问间隔的那几次 sleep（轮询用的短 sleep 不算）。"""
@@ -179,7 +188,7 @@ class InstallTest(XhsTestCase):
         self.assertEqual(self.binaries(), [])
 
     def test_other_commands_ask_for_install_first(self):
-        for argv in (["search", "杭州 攻略"], ["detail", "64f1a2b3c4d5e6f7a8b9c0d1", "--xsec-token", "t"]):
+        for argv in (["search", "杭州 攻略"], ["detail", "64f1a2b3c4d5e6f7a8b9c0d1", "--xsec-token", "t"], ["login"], ["login-check"]):
             with self.subTest(argv[0]):
                 self.assertIn("install", self.run_error(*argv))
 
@@ -479,6 +488,184 @@ class ErrorTest(XhsTestCase):
         self.assertIn("超过 0.5 秒没有返回", err)
         self.assertEqual(len(self.requests(SEARCH)), 2)
         self.assert_all_stopped()
+
+
+QRCODE = "/api/v1/login/qrcode"
+LOGIN_URL = (
+    "https://www.xiaohongshu.com/mobile/login?qrId=1451796269595794&ruleId=4&xhs_code=539202"
+    "&timestamp=1796269595808&channel_type=web&component_id=18a9940e3f55801d7d6a981889fbeeb7"
+)  # 夹具里那张早已过期的真二维码，用 zxing-cpp 解出的内容
+
+
+def qr_png():
+    return base64.b64decode(json.loads(fixture("xiaohongshu_login_qrcode.json"))["data"]["img"].split(",", 1)[1])
+
+
+def text_to_grid(lines, light_background=False):
+    """把文字二维码转回小方格，去掉四周 4 格留白，True 表示深色。"""
+    halves = {"█": (True, True), "▀": (True, False), "▄": (False, True), " ": (False, False)}
+    rows = []
+    for line in lines:
+        top, bottom = zip(*(halves[c] for c in line))
+        rows += [list(top), list(bottom)]
+    size = len(rows[0]) - 8
+    return [[ink if light_background else not ink for ink in row[4:-4]] for row in rows[4 : 4 + size]]
+
+
+def png_of(grid, scale=3):
+    """把小方格画成 8 位灰度 PNG，四周留 4 格白边。"""
+    n = len(grid) + 8
+    pixels = [[0 if 4 <= y < n - 4 and 4 <= x < n - 4 and grid[y - 4][x - 4] else 255 for x in range(n)] for y in range(n)]
+    raw = b"".join(b"\0" + bytes(v for v in row for _ in range(scale)) for row in pixels for _ in range(scale))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">IIBBBBB", n * scale, n * scale, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+class QrTest(unittest.TestCase):
+    """二维码识别只用标准库：读 PNG、采样小方格、解码，并用纠错码校验。"""
+
+    def setUp(self):
+        self.grid = xhs.qr_modules(qr_png())
+
+    def test_decodes_the_login_url(self):
+        self.assertEqual(len(self.grid), 53)
+        self.assertEqual(xhs.qr_decode(self.grid), LOGIN_URL)
+
+    def test_text_turns_back_into_the_same_modules(self):
+        for light_background in (False, True):
+            with self.subTest(light_background=light_background):
+                lines = xhs.qr_text(self.grid, light_background)
+
+                self.assertEqual({len(line) for line in lines}, {61})
+                self.assertEqual(text_to_grid(lines, light_background), self.grid)
+
+    def test_dark_background_version_draws_the_light_modules(self):
+        dark, light = xhs.qr_text(self.grid), xhs.qr_text(self.grid, light_background=True)
+
+        self.assertEqual(dark[0], "█" * 61)  # 留白是浅色，画满
+        self.assertEqual(light[0], " " * 61)
+        flip = str.maketrans("█▀▄ ", " ▄▀█")
+        self.assertEqual([line.translate(flip) for line in dark], light)
+
+    def test_one_flipped_module_fails_the_error_correction_check(self):
+        n = len(self.grid)
+        self.grid[n - 1][n - 1] = not self.grid[n - 1][n - 1]  # 右下角放的是数据
+
+        self.assertIsNone(xhs.qr_decode(self.grid))
+
+    def test_modules_survive_a_png_round_trip(self):
+        self.assertEqual(xhs.qr_modules(png_of(self.grid)), self.grid)
+
+
+class LoginTest(XhsTestCase):
+    """login 在后台起服务、取二维码后立即返回，login-check 以服务日志里的“cookies 已保存”为准。"""
+
+    def setUp(self):
+        super().setUp()
+        self.reply(QRCODE, "xiaohongshu_login_qrcode.json")
+        patch = mock.patch.object(xhs, "LOGIN_WINDOW", 3)  # 测试里不等 5 分钟
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_login_gives_the_link_the_text_qr_and_a_private_png_and_returns_at_once(self):
+        result = self.run_ok("login")
+
+        self.assertEqual(result["url"], LOGIN_URL)
+        self.assertEqual(text_to_grid(result["qr"]), xhs.qr_modules(qr_png()))
+        png = pathlib.Path(result["png"])
+        self.assertEqual(png.read_bytes(), qr_png())
+        self.assertEqual(stat.S_IMODE(png.stat().st_mode), 0o600)
+        self.assertEqual(len(self.events("start")), 1)
+        self.assertFalse(self.all_stopped(), "等扫码时服务应该还开着")
+
+    def test_text_qr_is_printed_one_line_per_row(self):
+        code, out, _ = self.cli("login")
+
+        self.assertEqual(code, 0)
+        self.assertIn("\n  \"" + "█" * 61 + "\",\n", out)
+
+    def test_light_flag_gives_the_light_background_version(self):
+        lines = self.run_ok("login", "--light")["qr"]
+
+        self.assertEqual(text_to_grid(lines, light_background=True), xhs.qr_modules(qr_png()))
+
+    def test_broken_qr_gives_only_the_text_version(self):
+        grid = xhs.qr_modules(qr_png())
+        grid[-1][-1] = not grid[-1][-1]
+        broken = {"success": True, "data": {"timeout": "4m0s", "is_logged_in": False, "img": "data:image/png;base64," + base64.b64encode(png_of(grid)).decode()}}
+        (self.root / "broken.json").write_text(json.dumps(broken))
+        self.configure(fixtures=str(self.root))
+        self.reply(QRCODE, "broken.json")
+
+        result = self.run_ok("login")
+
+        self.assertNotIn("url", result)
+        self.assertEqual(text_to_grid(result["qr"]), grid)
+
+    def test_already_logged_in(self):
+        self.reply(QRCODE, "xiaohongshu_login_qrcode_logged_in.json")
+
+        self.assertEqual(self.run_ok("login"), {"logged_in": True, "message": "已登录"})
+        self.wait_for(self.all_stopped)
+
+    def test_qrcode_failure_is_reported(self):
+        self.reply(QRCODE, "xiaohongshu_login_qrcode_failed.json")
+
+        self.assertIn("取登录二维码失败", self.run_error("login"))
+
+    def test_login_check_after_the_scan(self):
+        self.configure(scan_after=0.5)
+        png = pathlib.Path(self.run_ok("login")["png"])
+        self.wait_for(lambda: self.events("scan"))
+
+        self.assertEqual(self.run_ok("login-check"), {"logged_in": True})
+        self.assert_all_stopped()
+        self.assertFalse(png.exists())
+
+    def test_login_check_before_the_scan(self):
+        self.run_ok("login")
+
+        result = self.run_ok("login-check")
+
+        self.assertFalse(result["logged_in"])
+        self.assertIn("还没检测到", result["message"])
+
+    def test_service_closes_by_itself_when_the_window_ends(self):
+        png = pathlib.Path(self.run_ok("login")["png"])
+
+        self.wait_for(self.all_stopped)
+        result = self.run_ok("login-check")
+
+        self.assertFalse(result["logged_in"])
+        self.assertIn("重新运行 login", result["message"])
+        self.assertFalse(png.exists())
+
+    def test_login_check_without_a_login(self):
+        self.assertIn("先运行 login", self.run_error("login-check"))
+
+    def test_a_new_login_replaces_the_pending_one(self):
+        first = pathlib.Path(self.run_ok("login")["png"])
+
+        second = pathlib.Path(self.run_ok("login")["png"])
+
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        first_service, second_service = self.events("start")
+        self.assertIn(first_service["pid"], [e["pid"] for e in self.events("exit")])
+
+    def test_search_waits_until_the_login_window_ends_and_login_is_not_an_access(self):
+        self.reply(SEARCH, "xiaohongshu_search_hangzhou.json")
+        self.run_ok("login")
+
+        self.run_ok("search", "杭州 攻略")
+
+        login_exit, search_start = [e for e in self.events() if e["event"] in ("start", "exit")][1:3]
+        self.assertEqual((login_exit["event"], search_start["event"]), ("exit", "start"))
+        self.assertEqual(self.waits(), [])
 
 
 @live_xhs

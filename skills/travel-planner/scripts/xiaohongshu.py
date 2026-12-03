@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -19,12 +20,14 @@ import secrets
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 import config
 
@@ -37,6 +40,8 @@ REQUEST_TIMEOUT = 90  # 搜索和详情
 STATUS_TIMEOUT = 60  # 查登录状态，上游打开页面最多等 30 秒
 INSTALL_TIMEOUT = 30 * 60  # 第一次启动要下载并解压约 150 MB 的浏览器，下载失败时上游重试 3 次
 STOP_TIMEOUT = 10  # 上游收到 SIGTERM 后最多等 5 秒
+QRCODE_TIMEOUT = 60
+LOGIN_WINDOW = 5 * 60  # 登录时服务开这么久，上游的二维码 4 分钟内有效
 BEIJING = datetime.timezone(datetime.timedelta(hours=8))
 INTERVAL = (20, 30)  # 两次访问之间至少隔这么多秒，每次在范围内随机取
 SEARCH = "/api/v1/feeds/search"
@@ -352,10 +357,384 @@ def detail(args) -> dict:
     return data
 
 
+# ---- 二维码：读 PNG、采样小方格、解码、画成文字 ----
+
+# 每块纠错码字数和块数，按纠错等级 L、M、Q、H 和版本 1 到 40 排列，取自 QR 码标准（ISO/IEC 18004）的表 9
+ECC_PER_BLOCK = (
+    (7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30),
+    (10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28),
+    (13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30),
+    (17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30),
+)
+BLOCKS = (
+    (1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25),
+    (1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49),
+    (1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68),
+    (1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81),
+)
+# 数据段的模式 → 字符数字段的位数，按版本 1–9、10–26、27–40 分
+SEGMENTS = {1: (10, 12, 14), 2: (9, 11, 13), 4: (8, 16, 16)}
+ALPHANUMERIC = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+LEVELS = {1: 0, 0: 1, 3: 2, 2: 3}  # 格式信息里的纠错等级位 → 上面两张表的行（L、M、Q、H）
+MASKS = (
+    lambda x, y: (x + y) % 2 == 0,
+    lambda x, y: y % 2 == 0,
+    lambda x, y: x % 3 == 0,
+    lambda x, y: (x + y) % 3 == 0,
+    lambda x, y: (x // 3 + y // 2) % 2 == 0,
+    lambda x, y: x * y % 2 + x * y % 3 == 0,
+    lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
+    lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0,
+)
+
+
+def read_png(data: bytes):
+    """读不隔行扫描的 PNG，返回宽、高和判断像素 (x, y) 是否为深色的函数。透明的像素算浅色。"""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("不是 PNG")
+    pos, idat, palette, alpha = 8, b"", None, b""
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        body = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", body)
+        elif kind == b"PLTE":
+            palette = [body[i : i + 3] for i in range(0, len(body), 3)]
+        elif kind == b"tRNS":
+            alpha = body
+        elif kind == b"IDAT":
+            idat += body
+    if interlace:
+        raise ValueError("不支持隔行扫描的 PNG")
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
+    bpp = max(1, depth * channels // 8)  # 解过滤时向左看的字节数
+    stride = (width * depth * channels + 7) // 8
+    raw = zlib.decompress(idat)
+    rows, prev = [], bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1 : start + 1 + stride])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if kind == 1:
+                line[i] = (line[i] + a) & 255
+            elif kind == 2:
+                line[i] = (line[i] + b) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif kind == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+
+    def dark(x: int, y: int) -> bool:
+        line = rows[y]
+        if depth < 8:
+            per = 8 // depth
+            values = [(line[x // per] >> (8 - depth * (x % per + 1))) & ((1 << depth) - 1)]
+            if color == 0:
+                values = [values[0] * 255 // ((1 << depth) - 1)]
+        else:
+            step = depth // 8  # 16 位深度只看高位字节
+            values = [line[(x * channels + k) * step] for k in range(channels)]
+        if color == 3:
+            index = values[0]
+            values = [*palette[index], alpha[index] if index < len(alpha) else 255]
+        if len(values) in (2, 4) and values[-1] < 128:
+            return False
+        rgb = values[:3] if len(values) >= 3 else values * 3
+        return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] < 128
+
+    return width, height, dark
+
+
+def qr_modules(png: bytes) -> list[list[bool]]:
+    """在二维码图片里采样每个小方格的中心，返回 True 表示深色。"""
+    width, height, dark = read_png(png)
+    points = [(x, y) for y in range(height) for x in range(width) if dark(x, y)]
+    if not points:
+        raise ValueError("图里没有二维码")
+    x0, x1 = min(x for x, _ in points), max(x for x, _ in points)
+    y0 = min(y for _, y in points)
+    run = 0
+    while x0 + run <= x1 and dark(x0 + run, y0):
+        run += 1
+    n = round((x1 - x0 + 1) / (run / 7))  # 左上角定位图案的上边是 7 个小方格宽
+    size = (x1 - x0 + 1) / n  # 小方格的边长常不是整数像素，按整体宽度重算
+    return [[dark(int(x0 + (i + 0.5) * size), int(y0 + (j + 0.5) * size)) for i in range(n)] for j in range(n)]
+
+
+def gf_mul(x: int, y: int) -> int:
+    """GF(256) 上的乘法，本原多项式 0x11D。"""
+    z = 0
+    for i in reversed(range(8)):
+        z = (z << 1) ^ ((z >> 7) * 0x11D)
+        z ^= ((y >> i) & 1) * x
+    return z
+
+
+def function_modules(version: int) -> list[list[bool]]:
+    """定位、分隔、定时、校正图案和格式、版本信息占的小方格，其余放数据。"""
+    n = version * 4 + 17
+    taken = [[False] * n for _ in range(n)]
+
+    def mark(x0, y0, w, h):
+        for y in range(y0, y0 + h):
+            for x in range(x0, x0 + w):
+                taken[y][x] = True
+
+    for i in range(n):
+        taken[6][i] = taken[i][6] = True
+    mark(0, 0, 9, 9)
+    mark(n - 8, 0, 8, 9)
+    mark(0, n - 8, 9, 8)
+    if version > 1:
+        count = version // 7 + 2
+        step = (version * 8 + count * 3 + 5) // (count * 4 - 4) * 2
+        centers = [6] + [n - 7 - i * step for i in reversed(range(count - 1))]
+        for cy in centers:
+            for cx in centers:
+                if (cx, cy) not in ((6, 6), (6, centers[-1]), (centers[-1], 6)):
+                    mark(cx - 2, cy - 2, 5, 5)
+    if version >= 7:
+        mark(n - 11, 0, 3, 6)
+        mark(0, n - 11, 6, 3)
+    return taken
+
+
+def qr_decode(grid: list[list[bool]]) -> str | None:
+    """解出二维码的内容，支持数字、字母数字和字节三种模式。格式信息不对、纠错码校验不通过或有不支持的模式时返回 None。"""
+    n = len(grid)
+    version, rest = divmod(n - 17, 4)
+    if rest or not 1 <= version <= 40:
+        return None
+    first = [(8, i) for i in range(6)] + [(8, 7), (8, 8), (7, 8)] + [(14 - i, 8) for i in range(9, 15)]
+    second = [(n - 1 - i, 8) for i in range(8)] + [(8, n - 15 + i) for i in range(8, 15)]
+    for cells in (first, second):
+        bits = sum(grid[y][x] << i for i, (x, y) in enumerate(cells))
+        info = (bits ^ 0x5412) >> 10
+        rem = info
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        if ((info << 10 | rem) ^ 0x5412) == bits:
+            break
+    else:
+        return None
+    level, mask = LEVELS[info >> 3], MASKS[info & 7]
+
+    taken = function_modules(version)
+    bits = []
+    right = n - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        upward = (right + 1) & 2 == 0
+        for vert in range(n):
+            y = n - 1 - vert if upward else vert
+            for x in (right, right - 1):
+                if not taken[y][x]:
+                    bits.append(grid[y][x] ^ mask(x, y))
+        right -= 2
+    codewords = [int("".join("01"[b] for b in bits[i : i + 8]), 2) for i in range(0, len(bits) - 7, 8)]
+
+    count, ecc = BLOCKS[level][version - 1], ECC_PER_BLOCK[level][version - 1]
+    short = len(codewords) // count - ecc  # 短块的数据码字数，长块多 1 个
+    lengths = [short] * (count - len(codewords) % count) + [short + 1] * (len(codewords) % count)
+    blocks = [[] for _ in range(count)]
+    words = iter(codewords)
+    for i in range(short + 1):
+        for block, length in zip(blocks, lengths):
+            if i < length:
+                block.append(next(words))
+    for _ in range(ecc):
+        for block in blocks:
+            block.append(next(words))
+    for block in blocks:
+        for k in range(ecc):  # 码字多项式在 α^0 到 α^(ecc-1) 处的值都为 0 才没有错
+            root = 1
+            for _ in range(k):
+                root = gf_mul(root, 2)
+            value = 0
+            for word in block:
+                value = gf_mul(value, root) ^ word
+            if value:
+                return None
+
+    data = "".join(f"{word:08b}" for block, length in zip(blocks, lengths) for word in block[:length])
+    group = 0 if version <= 9 else 1 if version <= 26 else 2
+    text, pos = "", 0
+
+    def take(width: int) -> int:
+        nonlocal pos
+        if pos + width > len(data):
+            raise ValueError("数据不够长")
+        pos += width
+        return int(data[pos - width : pos], 2)
+
+    try:
+        while pos + 4 <= len(data):
+            mode = take(4)
+            if mode == 0:  # 结束符
+                break
+            count = take(SEGMENTS[mode][group])
+            if mode == 1:  # 数字，每 3 位一组
+                for i in range(0, count, 3):
+                    digits = min(3, count - i)
+                    text += str(take((4, 7, 10)[digits - 1])).zfill(digits)
+            elif mode == 2:  # 字母数字，每 2 个一组
+                for i in range(0, count, 2):
+                    value = take(11 if count - i > 1 else 6)
+                    text += ALPHANUMERIC[value // 45] + ALPHANUMERIC[value % 45] if count - i > 1 else ALPHANUMERIC[value]
+            else:  # 字节
+                text += bytes(take(8) for _ in range(count)).decode()
+    except (KeyError, IndexError, ValueError):  # 不认识的模式、超出范围的值、不是 UTF-8
+        return None
+    return text
+
+
+def qr_text(grid: list[list[bool]], light_background: bool = False) -> list[str]:
+    """用半格字符画二维码，四周留 4 格空白，一行字符画两行小方格。
+
+    默认是深色背景终端用的版本：浅色小方格画成字符，深色小方格留空，让终端背景充当深色。
+    """
+    quiet = 4
+    n = len(grid) + 2 * quiet
+    blank = [False] * n
+    cells = [blank] * quiet + [[False] * quiet + row + [False] * quiet for row in grid] + [blank] * (quiet + 1)
+    chars = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
+    drawn = (lambda dark: dark) if light_background else (lambda dark: not dark)
+    return ["".join(chars[drawn(cells[y][x]), drawn(cells[y + 1][x])] for x in range(n)) for y in range(0, n, 2)]
+
+
+# ---- 登录 ----
+# login 在后台起一个 login-session 进程，由它在锁里起服务、取二维码、等扫码，到时或扫码有结果后关服务。
+# 两者经 xiaohongshu-login.json 交换状态，login-check 读服务日志判断是否登上。
+
+LOGIN_SAVED = "cookies 已保存"
+LOGIN_ENDED = ("保存 cookies 失败", "未检测到扫码")  # 上游的登录会话结束，不会再有结果
+
+
+def login_files() -> tuple[pathlib.Path, pathlib.Path]:
+    return data_dir() / "xiaohongshu-login.json", data_dir() / "xiaohongshu-login.log"
+
+
+def login_state() -> dict:
+    try:
+        return json.loads(login_files()[0].read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_login_state(state: dict):
+    path = login_files()[0]
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(state))
+    part.replace(path)
+
+
+def update_login_state(session: str, **fields):
+    """只改本次登录的状态，已被新的 login 取代时不动。"""
+    state = login_state()
+    if state.get("session") == session:
+        save_login_state({**state, **fields})
+
+
+def end_login(state: dict):
+    if state.get("png"):
+        pathlib.Path(state["png"]).unlink(missing_ok=True)
+    login_files()[0].unlink(missing_ok=True)
+
+
+def login(args) -> dict:
+    installed()
+    end_login(login_state())
+    session = secrets.token_hex(8)
+    save_login_state({"session": session, "status": "starting"})
+    detach = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    helper = subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "login-session", session, str(LOGIN_WINDOW)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **detach,
+    )
+    while login_state().get("status") == "starting" and helper.poll() is None:
+        time.sleep(0.2)
+    state = login_state()
+    if state.get("session") != session:
+        raise SourceError("这次登录被另一次 login 取代了")
+    if state.get("status") == "logged_in":
+        end_login(state)
+        return {"logged_in": True, "message": "已登录"}
+    if state.get("status") != "waiting":
+        end_login(state)
+        raise SourceError(state.get("message") or "后台的登录进程意外退出")
+    result = {"logged_in": False}
+    try:
+        grid = qr_modules(pathlib.Path(state["png"]).read_bytes())
+    except ValueError:
+        grid = None
+    if grid:
+        url = qr_decode(grid)  # 纠错码校验不通过时为 None，只给文字二维码
+        if url:
+            result["url"] = url
+        result["qr"] = qr_text(grid, args.light)
+    result["png"] = state["png"]
+    return result
+
+
+def login_session(session: str, window: float) -> int:
+    """login 起的后台进程：在锁里起服务、取二维码，等到扫码有结果、被新的 login 取代或 window 秒后关服务。"""
+    log = login_files()[1]
+    with locked():
+        if login_state().get("session") != session:
+            return 0
+        try:
+            with Service(log) as service:
+                deadline = time.time() + window
+                data = service.call("/api/v1/login/qrcode", timeout=QRCODE_TIMEOUT)
+                if data["is_logged_in"]:
+                    update_login_state(session, status="logged_in")
+                    return 0
+                fd, png = tempfile.mkstemp(prefix="xiaohongshu-login-", suffix=".png")  # 只有本人可读写
+                with os.fdopen(fd, "wb") as f:
+                    f.write(base64.b64decode(data["img"].split(",", 1)[1]))
+                update_login_state(session, status="waiting", png=png, expires=deadline)
+                while time.time() < deadline and login_state().get("session") == session:
+                    text = log.read_text(encoding="utf-8", errors="replace")
+                    if LOGIN_SAVED in text or any(line in text for line in LOGIN_ENDED):
+                        break
+                    time.sleep(0.5)
+        except (SourceError, ApiError) as e:
+            update_login_state(session, status="error", message=f"取登录二维码失败：{e}")
+    return 0
+
+
+def login_check(args) -> dict:
+    installed()
+    state = login_state()
+    if state.get("status") != "waiting":
+        raise SourceError("没有等待扫码的登录，先运行 login")
+    log = login_files()[1].read_text(encoding="utf-8", errors="replace")
+    if LOGIN_SAVED not in log and time.time() < state["expires"] and not any(line in log for line in LOGIN_ENDED):
+        return {"logged_in": False, "message": "还没检测到扫码确认。二维码 4 分钟内有效，过期后重新运行 login"}
+    with locked():  # 等后台关掉服务
+        pass
+    end_login(state)
+    if LOGIN_SAVED in log:
+        return {"logged_in": True}
+    return {"logged_in": False, "message": "这次登录已结束，没有登上（二维码过期或保存登录态失败），重新运行 login"}
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="xiaohongshu.py", description="搜索小红书笔记、读详情，扫码登录。")
+    parser = argparse.ArgumentParser(
+        prog="xiaohongshu.py",
+        description="搜索小红书笔记、读详情，扫码登录。search 和 detail 先等到距上次访问满 20 到 30 秒，出错时还会重试，命令超时要设长。",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
-    command = commands.add_parser("install", help="下载固定版本的 xiaohongshu-mcp 并启动一次，第一次要下载约 150 MB 的浏览器")
+    command = commands.add_parser("install", help="下载固定版本的 xiaohongshu-mcp 并启动一次，第一次共下载约 165 MB（Windows 约 210 MB），要几分钟")
     command.set_defaults(run=install)
     command = commands.add_parser("search", help="搜索笔记，返回第一页的全部笔记")
     command.add_argument("keyword", help="搜索词")
@@ -366,17 +745,26 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("feed_id", help="笔记 ID，即搜索结果里的 id")
     command.add_argument("--xsec-token", required=True, help="搜索结果里同一篇笔记的 xsecToken")
     command.set_defaults(run=detail)
+    command = commands.add_parser("login", help="取登录二维码，输出登录链接、文字二维码和图片路径后立即返回，服务 5 分钟后自动关闭")
+    command.add_argument("--light", action="store_true", help="输出浅色背景终端用的文字二维码，默认是深色背景用的")
+    command.set_defaults(run=login)
+    command = commands.add_parser("login-check", help="用户扫码确认后运行，检查是否登上")
+    command.set_defaults(run=login_check)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["login-session"]:  # login 起的后台进程，不对外
+        return login_session(argv[1], float(argv[2]))
     args = build_parser().parse_args(argv)
     try:
         result = args.run(args)
     except SourceError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    # 文字二维码每行单独一行输出，方便原样照抄
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), indent=1 if "qr" in result else None))
     return 0
 
 

@@ -7,7 +7,7 @@
 - start_delay：启动后过几秒才监听，模拟首次下载浏览器。
 - 接口路径 → 依次的响应列表，每项是 {"fixture": 文件名, "delay": 秒}，按这个接口之前收到的请求数（跨进程）取第几项，
   超出时用最后一项。夹具里有 error 字段的按 HTTP 500 返回。
-- scan_after：返回二维码后过几秒在日志里写“cookies 已保存”，模拟用户扫码。
+- scan_after：返回二维码后过几秒在日志里写“cookies 已保存”并记一个 scan 事件，模拟用户扫码。
 """
 
 import http.server
@@ -42,6 +42,11 @@ def count(kind, **match):
     return sum(e["event"] == kind and all(e.get(k) == v for k, v in match.items()) for e in lines)
 
 
+def scanned():
+    log("扫码登录成功，cookies 已保存，会话 #1")
+    record("scan")
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.answer()
@@ -67,7 +72,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/v1/login/qrcode" and not data["data"]["is_logged_in"]:
             log("等待扫码登录，会话 #1，超时 4m0s")
             if "scan_after" in settings:
-                threading.Timer(settings["scan_after"], log, ["扫码登录成功，cookies 已保存，会话 #1"]).start()
+                threading.Timer(settings["scan_after"], scanned).start()
         self.reply(500 if "error" in data else 200, data)
 
     def reply(self, status, data):
@@ -95,6 +100,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     if failures_left:
         log(f"服务器启动失败: listen tcp {address}: bind: address already in use")
+        record("exit")
         sys.exit(1)
     time.sleep(settings.get("start_delay", 0))
     # 真服务启动时把 seed 写进 cookie 文件，文件不存在时以 0644 新建
