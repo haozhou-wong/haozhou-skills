@@ -337,16 +337,15 @@ class OutputTest(XhsTestCase):
     def test_search_keeps_every_note_with_id_token_title_author_and_counts(self):
         result = self.run_ok("search", "杭州 攻略", "--sort-by", "最多收藏", "--publish-time", "半年内")
 
-        self.assertEqual(result["count"], 2)
-        note, video = result["feeds"]
-        self.assertEqual((note["id"], note["xsecToken"]), ("6650a1b2c3d4e5f6a7b8c9d0", "ABk1placeholderXsecToken0001="))
-        self.assertEqual(note["noteCard"]["displayTitle"], "杭州3天2晚攻略｜西湖灵隐不踩坑")
-        self.assertEqual(note["noteCard"]["user"]["nickname"], "作者昵称")
+        self.assertEqual((result["count"], len(result["feeds"])), (20, 20))
+        note = result["feeds"][0]
+        self.assertEqual((note["id"], note["xsecToken"]), ("6a929e60000000001f01df94", "ABplaceholderXsecToken0001="))
+        self.assertEqual((note["noteCard"]["type"], note["noteCard"]["displayTitle"]), ("video", "杭州景点从夯到拉排名！"))
+        self.assertEqual(note["noteCard"]["user"], {"nickname": "用户1", "nickName": "用户1"})
         self.assertEqual(
             note["noteCard"]["interactInfo"],
-            {"liked": False, "likedCount": "1.7万", "sharedCount": "2345", "commentCount": "512", "collectedCount": "2.1万", "collected": False},
+            {"liked": False, "likedCount": "56302", "sharedCount": "25369", "commentCount": "1626", "collectedCount": "55818", "collected": False},
         )
-        self.assertEqual(video["noteCard"]["video"], {"capa": {"duration": 95}})
         self.assert_no_links_or_ids(result)
 
     def test_search_sends_the_keyword_and_filters(self):
@@ -370,33 +369,38 @@ class OutputTest(XhsTestCase):
         self.assertEqual(self.events(), [])
 
     def test_detail_keeps_the_text_counts_and_all_comments(self):
-        result = self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+        result = self.run_ok("detail", "6a929e60000000001f01df94", "--xsec-token", "ABplaceholderXsecToken0001=")
 
         note = result["note"]
-        self.assertEqual(note["title"], "杭州3天2晚攻略｜西湖灵隐不踩坑")
-        self.assertIn("D2 早上 7 点到灵隐，人少。", note["desc"])
-        self.assertIn("#杭州攻略[话题]#", note["desc"])
-        self.assertEqual((note["type"], note["ipLocation"]), ("normal", "浙江"))
-        self.assertEqual(note["xsecToken"], "ABk1placeholderXsecToken0001=")
-        self.assertEqual(note["interactInfo"]["collectedCount"], "2.1万")
-        first, second = result["comments"]["list"]
-        self.assertEqual((first["content"], first["likeCount"], first["ipLocation"]), ("灵隐要提前一天在小程序预约吗？", "35", "上海"))
-        self.assertEqual(first["userInfo"], {"nickname": "评论者昵称", "nickName": ""})
-        self.assertEqual(first["subComments"][0]["content"], "不用预约，现场买票就行")
-        self.assertEqual(second["content"], "收藏了，下周就去")
+        self.assertEqual(note["title"], "杭州景点从夯到拉排名！")
+        self.assertIn("锐评一下杭州各个风很大的景点", note["desc"])
+        self.assertIn("#西湖[话题]#", note["desc"])
+        self.assertEqual(note["type"], "video")
+        self.assertEqual(note["video"], {"capa": {"duration": 162}})
+        self.assertEqual(note["xsecToken"], "ABplaceholderXsecToken0001=")
+        self.assertEqual(note["interactInfo"]["collectedCount"], "5.6万")
+        comments = result["comments"]["list"]
+        self.assertEqual(len(comments), 10)
+        first = comments[0]
+        self.assertTrue(first["content"].startswith("看到评论区漂亮的西溪湿地有被种草到！"))
+        self.assertEqual((first["likeCount"], first["ipLocation"], first["showTags"]), ("119", "浙江", ["is_author", "user_top"]))
+        self.assertEqual(first["userInfo"], {"nickname": "用户1", "nickName": ""})
+        self.assertTrue(first["subComments"][0]["content"].startswith("读书的时候我也这么想"))
+        self.assertEqual(comments[8]["ipLocation"], "贵州")
         self.assert_no_links_or_ids(result)
 
     def test_detail_times_become_beijing_dates(self):
-        result = self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+        result = self.run_ok("detail", "6a929e60000000001f01df94", "--xsec-token", "ABplaceholderXsecToken0001=")
 
-        self.assertEqual(result["note"]["time"], "2025-11-02")  # 1762012800000 是北京时间 11-02 00:00，UTC 还是 11-01
+        self.assertEqual(result["note"]["time"], "2026-08-29")
         comment = result["comments"]["list"][0]
-        self.assertEqual((comment["createTime"], comment["subComments"][0]["createTime"]), ("2025-11-30", "2025-12-01"))
+        # 回复的 1788040043000 是北京时间 08-30 05:47，UTC 还是 08-29
+        self.assertEqual((comment["createTime"], comment["subComments"][0]["createTime"]), ("2026-08-29", "2026-08-30"))
 
     def test_detail_sends_the_note_id_and_token(self):
-        self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+        self.run_ok("detail", "6a929e60000000001f01df94", "--xsec-token", "ABplaceholderXsecToken0001=")
 
-        self.assertEqual(self.requests(DETAIL)[0]["body"], {"feed_id": "6650a1b2c3d4e5f6a7b8c9d0", "xsec_token": "ABk1placeholderXsecToken0001="})
+        self.assertEqual(self.requests(DETAIL)[0]["body"], {"feed_id": "6a929e60000000001f01df94", "xsec_token": "ABplaceholderXsecToken0001="})
 
 
 class IntervalTest(XhsTestCase):
@@ -412,7 +416,7 @@ class IntervalTest(XhsTestCase):
         self.assertEqual(self.waits(), [])
 
         self.run_ok("search", "西湖 游船")
-        self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+        self.run_ok("detail", "6a929e60000000001f01df94", "--xsec-token", "ABplaceholderXsecToken0001=")
 
         waits = self.waits()
         self.assertEqual(len(waits), 2)
@@ -468,7 +472,7 @@ class ErrorTest(XhsTestCase):
     def test_other_error_is_retried_once_after_the_interval(self):
         self.reply(SEARCH, "xiaohongshu_search_timeout.json", "xiaohongshu_search_hangzhou.json")
 
-        self.assertEqual(len(self.run_ok("search", "杭州 攻略")["feeds"]), 2)
+        self.assertEqual(len(self.run_ok("search", "杭州 攻略")["feeds"]), 20)
         self.assertEqual(len(self.requests(SEARCH)), 2)
         self.assertEqual(len(self.waits()), 1)
         self.assertEqual(self.requests(STATUS), [])
@@ -487,7 +491,7 @@ class ErrorTest(XhsTestCase):
         self.reply(DETAIL, "xiaohongshu_detail_unavailable.json")
         self.reply(STATUS, "xiaohongshu_login_status_logged_in.json")
 
-        err = self.run_error("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+        err = self.run_error("detail", "6a929e60000000001f01df94", "--xsec-token", "ABplaceholderXsecToken0001=")
 
         self.assertIn("当前笔记暂时无法浏览", err)
         self.assertIn("原因不明", err)
@@ -496,7 +500,7 @@ class ErrorTest(XhsTestCase):
     def test_detail_cannot_tell_login_errors_apart(self):
         self.reply(DETAIL, "xiaohongshu_search_login_required.json", "xiaohongshu_detail_hangzhou.json")
 
-        self.run_ok("detail", "6650a1b2c3d4e5f6a7b8c9d0", "--xsec-token", "ABk1placeholderXsecToken0001=")
+        self.run_ok("detail", "6a929e60000000001f01df94", "--xsec-token", "ABplaceholderXsecToken0001=")
 
         self.assertEqual(len(self.requests(DETAIL)), 2)
 
