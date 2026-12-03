@@ -83,7 +83,7 @@ def validate(data) -> list[str]:
     if missing or extra:
         problems.append(
             f"预算要写 6 个类别（{'、'.join(CATEGORIES)}）的金额，没有预算的写 0。"
-            f"缺少或不是数字：{'、'.join(missing) or '无'}，多出：{'、'.join(extra) or '无'}"
+            f"缺少或不是数字（绝对值小于 1 万亿）：{'、'.join(missing) or '无'}，多出：{'、'.join(extra) or '无'}"
         )
     reasons = data.get("原因", {})
     if set(reasons) - set(CATEGORIES) or not all(isinstance(text, str) for text in reasons.values()):
@@ -112,7 +112,7 @@ def validate(data) -> list[str]:
         if "类别" in row and row["类别"] not in CATEGORIES:
             problems.append(f"{where}：类别“{row['类别']}”应为 {'、'.join(CATEGORIES)} 之一")
         if "金额" in row and not is_amount(row["金额"]):
-            problems.append(f"{where}：金额应为数字，现在是 {json.dumps(row['金额'], ensure_ascii=False)}")
+            problems.append(f"{where}：金额应为数字（绝对值小于 1 万亿），现在是 {json.dumps(row['金额'], ensure_ascii=False)}")
         if names and "付款人" in row and row["付款人"] not in names:
             problems.append(f"{where}：付款人“{row['付款人']}”不在同行人里")
         split = row.get("分摊")
@@ -132,7 +132,8 @@ def validate(data) -> list[str]:
 
 
 def is_amount(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    # NaN 和无穷大比较时也不成立。Excel 只有 15 位有效数字，超过 1 万亿元就算不准到分
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 10**12
 
 
 def exact(value) -> Fraction:
