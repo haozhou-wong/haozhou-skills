@@ -119,6 +119,11 @@ class TransitTest(AmapTestCase):
         self.assertEqual((line["departure_stop"]["name"], line["departure_stop"]["entrance"]["name"]), ("火车东站", "D口"))
         self.assertEqual((line["arrival_stop"]["name"], line["arrival_stop"]["exit"]["name"]), ("龙翔桥", "B口"))
 
+    def test_no_plan_is_an_empty_list(self):
+        self.net.add(f"{API}/v5/direction/transit/integrated", fixture("amap_transit_no_plan.json"))  # 两点只隔 20 米
+
+        self.assertEqual(self.run_ok("transit", EAST, LAKESIDE, "--city1", "0571")["route"]["transits"], [])
+
     def test_drops_intermediate_stops_and_walking_steps(self):
         self.net.add(f"{API}/v5/direction/transit/integrated", fixture("amap_transit_east_to_lakeside.json"))
 
@@ -212,13 +217,20 @@ class ErrorTest(AmapTestCase):
         self.assertIn("高德返回的内容格式不对", err)
 
     def test_reply_without_the_expected_part_is_reported(self):
+        ok = '"status":"1","info":"OK","infocode":"10000","count":"0"'
+        route = '"origin":"120.16,30.25","destination":"120.17,30.26"'
         cases = {
-            "地点没有 pois": ("/v5/place/text", ("poi", "知味观")),
-            "路线没有 route": ("/v5/direction/walking", ("walking", "120.16,30.25", "120.17,30.26")),
+            "地点没有 pois": ("/v5/place/text", ("poi", "知味观"), "{" + ok + "}"),
+            "路线没有 route": ("/v5/direction/walking", ("walking", EAST, LAKESIDE), "{" + ok + "}"),
+            "步行没有方案": ("/v5/direction/walking", ("walking", EAST, LAKESIDE), "{" + ok + ',"route":{' + route + ',"paths":[]}}'),
+            "驾车路线没有 paths": ("/v5/direction/driving", ("driving", EAST, LAKESIDE), "{" + ok + ',"route":{' + route + "}}"),
+            "公交路线没有 transits": (
+                "/v5/direction/transit/integrated", ("transit", EAST, LAKESIDE, "--city1", "0571"), "{" + ok + ',"route":{' + route + "}}"
+            ),
         }
-        for name, (path, argv) in cases.items():
+        for name, (path, argv, body) in cases.items():
             with self.subTest(name):
-                self.net.add(f"{API}{path}", b'{"status":"1","info":"OK","infocode":"10000","count":"0"}')
+                self.net.add(f"{API}{path}", body.encode())
 
                 code, out, err = self.cli(amap, *argv)
 

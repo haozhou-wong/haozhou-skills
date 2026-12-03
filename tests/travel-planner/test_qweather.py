@@ -153,6 +153,8 @@ class ErrorTest(QweatherTestCase):
             "预警是 null": ("/weatheralert/v1/current/", "alerts", b'{"metadata":{"zeroResult":true},"alerts":null}'),
             "逐日预报是空的": ("/weather/v1/daily/", "daily", b'{"metadata":{},"days":[]}'),
             "逐时预报不是列表": ("/weather/v1/hourly/", "hourly", b'{"metadata":{},"hours":{}}'),
+            "逐日预报项是空的": ("/weather/v1/daily/", "daily", b'{"metadata":{},"days":[{}]}'),
+            "逐时预报项没有时间": ("/weather/v1/hourly/", "hourly", b'{"metadata":{},"hours":[{"temperature":{"value":8}}]}'),
         }
         for name, (path, command, body) in cases.items():
             with self.subTest(name):

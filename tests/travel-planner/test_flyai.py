@@ -207,12 +207,14 @@ class ErrorTest(FlyaiTestCase):
         self.assertIn("status", err)
 
     def test_data_without_an_item_list_is_reported(self):
-        self.npx.add("search-train", Run('{"status":0,"message":"success","data":{"items":[]}}'))
+        for data in ('{"items":[]}', "[]"):
+            with self.subTest(data):
+                self.npx.add("search-train", Run(f'{{"status":0,"message":"success","data":{data}}}'))
 
-        code, out, err = self.cli(flyai, "search-train", *TRAIN)
+                code, out, err = self.cli(flyai, "search-train", *TRAIN)
 
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("flyai 输出的内容格式不对", err)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("flyai 输出的内容格式不对", err)
 
     def test_key_in_cli_output_is_masked(self):
         self.npx.add("search-train", Run(stderr="Authorization: Bearer flyai-test-key\nMCP HTTP 500: Internal Server Error\n", returncode=1))
