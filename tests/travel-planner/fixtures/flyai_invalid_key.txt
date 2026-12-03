@@ -1,0 +1,2 @@
+MCP HTTP 401: 
+Body: {"jsonrpc":"2.0","id":"1","error":{"code":-32600,"message":"Invalid API key"}}

@@ -15,7 +15,9 @@ KEYS = {
 }
 
 # 固定版本，取联网测试通过的版本。升级前先在新版本上跑联网测试。
-VERSIONS: dict[str, str] = {}  # npm 包名或 xiaohongshu-mcp → 版本
+VERSIONS = {  # npm 包名或 xiaohongshu-mcp → 版本
+    "@fly-ai/flyai-cli": "1.0.16",
+}
 SHA256: dict[str, str] = {}  # xiaohongshu-mcp 各平台的二进制 → SHA256，取自发布页
 
 

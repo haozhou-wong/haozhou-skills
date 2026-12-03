@@ -1,0 +1,4 @@
+npm error code ETARGET
+npm error notarget No matching version found for @fly-ai/flyai-cli@9.9.9.
+npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.
+npm error A complete log of this run can be found in: /home/user/.npm/_logs/2026-12-03T03_09_05_514Z-debug-0.log
